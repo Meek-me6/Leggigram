@@ -78,6 +78,21 @@ export interface TrendzItem {
   author?: Profile
 }
 
+export interface TrendingPost {
+  id: string
+  section: PostSection
+  title: string | null
+  content: string
+  image_url: string | null
+  created_at: string
+  author_username: string
+  author_display: string
+  likes_count: number
+  comments_count: number
+  reactions_count: number
+  score: number | null
+}
+
 // Supabase Database shape (used by the client)
 export interface Database {
   public: {
