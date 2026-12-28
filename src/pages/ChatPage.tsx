@@ -10,10 +10,27 @@ import type { Message, Profile } from '@/lib/database.types'
 interface Conversation {
   partner: Profile
   lastMessage: Message
+  unread: number
+}
+
+// Ask for browser notification permission once
+function requestNotificationPermission() {
+  if ('Notification' in window && Notification.permission === 'default') {
+    Notification.requestPermission()
+  }
+}
+
+function sendNotification(senderName: string, content: string) {
+  if ('Notification' in window && Notification.permission === 'granted') {
+    new Notification(`💌 ${senderName}`, {
+      body: content,
+      icon: '/favicon.ico',
+    })
+  }
 }
 
 export default function ChatPage() {
-  const { profile } = useAuth()
+  const { profile, refreshUnread } = useAuth()
   const [searchParams, setSearchParams] = useSearchParams()
   const [conversations, setConversations] = useState<Conversation[]>([])
   const [activePartner, setActivePartner] = useState<Profile | null>(null)
@@ -24,8 +41,14 @@ export default function ChatPage() {
   const [sending, setSending] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const bottomRef = useRef<HTMLDivElement>(null)
+  // Track message ids we've already notified about to avoid duplicate notifications
+  const notifiedIds = useRef<Set<string>>(new Set())
 
   const me = profile
+
+  useEffect(() => {
+    requestNotificationPermission()
+  }, [])
 
   // ---- Conversations: everyone the current user has exchanged messages with
   const fetchConversations = useCallback(async () => {
@@ -55,17 +78,46 @@ export default function ChatPage() {
       .in('id', partnerIds)
     const partners = (partnerRows as Profile[]) ?? []
 
-    // newest message per partner
+    // newest message + unread count per partner
     const lastByPartner = new Map<string, Message>()
+    const unreadByPartner = new Map<string, number>()
+
     for (const m of messages) {
       const partnerId = m.sender_id === me.id ? m.recipient_id : m.sender_id
       if (!lastByPartner.has(partnerId)) lastByPartner.set(partnerId, m)
+
+      // Count unread: messages sent TO me by this partner that haven't been read
+      if (m.sender_id === partnerId && m.recipient_id === me.id && !m.read_at) {
+        unreadByPartner.set(partnerId, (unreadByPartner.get(partnerId) ?? 0) + 1)
+      }
+    }
+
+    // Fire notifications for new incoming messages we haven't seen yet
+    for (const m of messages) {
+      if (
+        m.sender_id !== me.id &&
+        !m.read_at &&
+        !notifiedIds.current.has(m.id)
+      ) {
+        notifiedIds.current.add(m.id)
+        const sender = partners.find((p) => p.id === m.sender_id)
+        const senderName = sender?.display_name ?? sender?.username ?? 'Someone'
+        // Don't notify if we're already looking at that thread
+        setActivePartner((current) => {
+          if (current?.id !== m.sender_id) {
+            sendNotification(senderName, m.content)
+          }
+          return current
+        })
+      }
     }
 
     const list: Conversation[] = partners
       .map((partner) => {
         const lastMessage = lastByPartner.get(partner.id)
-        return lastMessage ? { partner, lastMessage } : null
+        return lastMessage
+          ? { partner, lastMessage, unread: unreadByPartner.get(partner.id) ?? 0 }
+          : null
       })
       .filter((c): c is Conversation => c !== null)
       .sort(
@@ -108,18 +160,23 @@ export default function ChatPage() {
       .eq('sender_id', activePartner.id)
       .eq('recipient_id', me.id)
       .is('read_at', null)
-  }, [me, activePartner])
+
+    // Update nav badge
+    refreshUnread()
+    // Refresh conversation list so unread count clears
+    fetchConversations()
+  }, [me, activePartner, refreshUnread, fetchConversations])
 
   useEffect(() => {
     if (!me) return
-    Promise.all([fetchConversations()]).finally(() => setLoading(false))
+    fetchConversations().finally(() => setLoading(false))
   }, [me, fetchConversations])
 
   useEffect(() => {
     fetchThread()
   }, [fetchThread])
 
-  // Light polling keeps threads fresh without extra Supabase setup
+  // Poll every 5 seconds to keep things fresh
   useEffect(() => {
     if (!me) return
     const id = setInterval(() => {
@@ -167,7 +224,7 @@ export default function ChatPage() {
       .single()
 
     if (!data) {
-      setError(`No user found with the username “${clean}”.`)
+      setError(`No user found with the username "${clean}".`)
       return
     }
     setLookup('')
@@ -219,6 +276,7 @@ export default function ChatPage() {
       <div className="grid md:grid-cols-[300px,1fr] gap-4">
         {/* Left: conversations + username lookup */}
         <div className={cn('bg-white rounded-3xl border border-brand-100 shadow-sm overflow-hidden', activePartner && 'hidden md:block')}>
+          {/* Search bar */}
           <form onSubmit={handleLookup} className="p-4 border-b border-brand-50">
             <div className="relative">
               <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-brand-300" />
@@ -233,6 +291,7 @@ export default function ChatPage() {
             {error && <p className="text-xs text-red-500 mt-2">{error}</p>}
           </form>
 
+          {/* Previous conversations */}
           <div className="max-h-[60vh] overflow-y-auto divide-y divide-brand-50">
             {loading ? (
               <div className="flex items-center justify-center gap-2 py-8 text-brand-400 text-sm">
@@ -243,8 +302,9 @@ export default function ChatPage() {
                 No chats yet. Look someone up by their username above. 💌
               </p>
             ) : (
-              conversations.map(({ partner, lastMessage }) => {
+              conversations.map(({ partner, lastMessage, unread }) => {
                 const mine = lastMessage.sender_id === me.id
+                const hasUnread = unread > 0 && activePartner?.id !== partner.id
                 return (
                   <button
                     key={partner.id}
@@ -254,15 +314,29 @@ export default function ChatPage() {
                       activePartner?.id === partner.id && 'bg-brand-50'
                     )}
                   >
-                    <div className="w-9 h-9 rounded-full bg-gradient-to-br from-brand-300 to-accent-400 flex items-center justify-center text-white font-bold text-sm flex-shrink-0">
-                      {partnerName(partner)[0]?.toUpperCase() ?? '?'}
+                    {/* Avatar */}
+                    <div className="relative flex-shrink-0">
+                      <div className="w-9 h-9 rounded-full bg-gradient-to-br from-brand-300 to-accent-400 flex items-center justify-center text-white font-bold text-sm">
+                        {partnerName(partner)[0]?.toUpperCase() ?? '?'}
+                      </div>
+                      {hasUnread && (
+                        <span className="absolute -top-1 -right-1 min-w-[16px] h-4 px-1 rounded-full bg-brand-500 text-white text-[9px] font-bold flex items-center justify-center">
+                          {unread > 9 ? '9+' : unread}
+                        </span>
+                      )}
                     </div>
+
+                    {/* Name + preview */}
                     <div className="flex-1 min-w-0">
-                      <p className="text-sm font-semibold text-gray-800 truncate">{partnerName(partner)}</p>
-                      <p className="text-xs text-gray-400 truncate">
+                      <p className={cn('text-sm truncate', hasUnread ? 'font-bold text-gray-900' : 'font-semibold text-gray-800')}>
+                        {partnerName(partner)}
+                      </p>
+                      <p className={cn('text-xs truncate', hasUnread ? 'text-gray-700 font-medium' : 'text-gray-400')}>
                         {mine ? 'You: ' : ''}{lastMessage.content}
                       </p>
                     </div>
+
+                    {/* Time */}
                     <span className="text-[10px] text-gray-300 flex-shrink-0">
                       {formatDistanceToNow(new Date(lastMessage.created_at), { addSuffix: false })}
                     </span>

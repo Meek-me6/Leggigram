@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useState, type ReactNode } from 'react'
+import { createContext, useContext, useEffect, useState, useCallback, type ReactNode } from 'react'
 import { supabase } from '@/lib/supabase'
 import type { Profile } from '@/lib/database.types'
 
@@ -11,6 +11,8 @@ interface AuthContextValue {
   signOut: () => Promise<void>
   isAdmin: boolean
   isPoster: boolean
+  unreadTotal: number
+  refreshUnread: () => void
 }
 
 const AuthContext = createContext<AuthContextValue | null>(null)
@@ -18,6 +20,23 @@ const AuthContext = createContext<AuthContextValue | null>(null)
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [profile, setProfile] = useState<Profile | null>(null)
   const [loading, setLoading] = useState(true)
+  const [unreadTotal, setUnreadTotal] = useState(0)
+
+  const refreshUnread = useCallback(async () => {
+    const stored = localStorage.getItem('leggigram_session')
+    if (!stored) return
+    try {
+      const p = JSON.parse(stored) as Profile
+      const { count } = await supabase
+        .from('messages')
+        .select('*', { count: 'exact', head: true })
+        .eq('recipient_id', p.id)
+        .is('read_at', null)
+      setUnreadTotal(count ?? 0)
+    } catch {
+      // silently ignore
+    }
+  }, [])
 
   useEffect(() => {
     // Check for persisted session
@@ -32,6 +51,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
     setLoading(false)
   }, [])
+
+  // Poll for unread messages every 10 seconds
+  useEffect(() => {
+    refreshUnread()
+    const id = setInterval(refreshUnread, 10_000)
+    return () => clearInterval(id)
+  }, [refreshUnread])
 
   const signIn = async (username: string, passkey: string): Promise<{ error: string | null }> => {
     const { data, error } = await supabase
@@ -142,6 +168,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         signOut,
         isAdmin: profile?.role === 'admin',
         isPoster: profile?.role === 'poster' || profile?.role === 'admin',
+        unreadTotal,
+        refreshUnread,
       }}
     >
       {children}

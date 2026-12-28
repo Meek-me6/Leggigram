@@ -26,7 +26,7 @@ const navItems = [
 ]
 
 export default function AppLayout() {
-  const { profile, signOut, isPoster, isAdmin } = useAuth()
+  const { profile, signOut, isPoster, isAdmin, unreadTotal } = useAuth()
   const navigate = useNavigate()
   const [sidebarOpen, setSidebarOpen] = useState(false)
   const [createPostOpen, setCreatePostOpen] = useState(false)
@@ -72,10 +72,15 @@ export default function AppLayout() {
             {({ isActive }) => (
               <>
                 <span className="text-xl">{emoji}</span>
-                <div>
+                <div className="flex-1">
                   <p className={cn('text-sm font-semibold', isActive ? 'text-brand-700' : '')}>{label}</p>
                   <p className="text-xs text-gray-400 group-hover:text-brand-400">{description}</p>
                 </div>
+                {to === '/chat' && unreadTotal > 0 && (
+                  <span className="min-w-[20px] h-5 px-1.5 rounded-full bg-brand-500 text-white text-[10px] font-bold flex items-center justify-center">
+                    {unreadTotal > 99 ? '99+' : unreadTotal}
+                  </span>
+                )}
               </>
             )}
           </NavLink>
