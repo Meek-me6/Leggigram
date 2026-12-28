@@ -38,8 +38,11 @@ export default function TrendzPage() {
     other: 'bg-brand-500 text-white',
   }
 
-  const getSourceColor = (source: string | null) =>
-    source ? (SOURCE_COLORS[source.toLowerCase()] ?? SOURCE_COLORS.other) : SOURCE_COLORS.other
+  // "Twitter/X" → "twitter", "TikTok" → "tiktok", unknown → "other"
+  const getSourceColor = (source: string | null) => {
+    const key = source ? source.toLowerCase().split('/')[0].trim() : ''
+    return SOURCE_COLORS[key] ?? SOURCE_COLORS.other
+  }
 
   return (
     <div className="max-w-2xl mx-auto px-4 py-6">

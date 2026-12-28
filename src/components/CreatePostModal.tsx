@@ -27,9 +27,25 @@ export default function CreatePostModal({ onClose, defaultSection = 'campus_gist
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
+  const MAX_IMAGE_BYTES = 5 * 1024 * 1024 // 5MB — keeps Supabase storage usage sane
+
   const handleImage = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0]
     if (!file) return
+    setError(null)
+
+    // Videos are intentionally unsupported: they take too much storage space.
+    if (!file.type.startsWith('image/')) {
+      setError('Only image uploads are allowed. Videos are not supported.')
+      e.target.value = ''
+      return
+    }
+    if (file.size > MAX_IMAGE_BYTES) {
+      setError('Image is too large. Please keep it under 5MB.')
+      e.target.value = ''
+      return
+    }
+
     setImageFile(file)
     setImagePreview(URL.createObjectURL(file))
   }

@@ -41,9 +41,16 @@ export default function AdminPage() {
   }
 
   const updateRole = async (userId: string, role: UserRole) => {
+    if (!me) return
     setUpdating(userId)
-    await supabase.from('profiles').update({ role }).eq('id', userId)
-    setUsers((prev) => prev.map((u) => (u.id === userId ? { ...u, role } : u)))
+    const { data, error } = await supabase.rpc('set_user_role', {
+      p_admin_id: me.id,
+      p_user_id: userId,
+      p_role: role,
+    })
+    if (!error && data) {
+      setUsers((prev) => prev.map((u) => (u.id === userId ? { ...u, role } : u)))
+    }
     setUpdating(null)
   }
 
