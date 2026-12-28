@@ -25,8 +25,10 @@ create index if not exists messages_pair_idx on messages (sender_id, recipient_i
 alter table messages enable row level security;
 drop policy if exists "messages_select" on messages;
 drop policy if exists "messages_insert" on messages;
+drop policy if exists "messages_update" on messages;
 create policy "messages_select" on messages for select using (true);
 create policy "messages_insert" on messages for insert with check (true);
+create policy "messages_update" on messages for update using (true) with check (true);
 
 -- Optional live updates: uncomment to push new messages to clients.
 -- alter publication supabase_realtime add table messages;

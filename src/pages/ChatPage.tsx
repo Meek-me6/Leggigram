@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { formatDistanceToNow } from 'date-fns'
-import { ArrowLeft, Loader2, Search, Send, MessagesSquare } from 'lucide-react'
+import { Loader2, Search, Send, MessagesSquare } from 'lucide-react'
 import { supabase } from '@/lib/supabase'
 import { useAuth } from '@/contexts/AuthContext'
 import { cn } from '@/lib/utils'
@@ -13,7 +13,6 @@ interface Conversation {
   unread: number
 }
 
-// Ask for browser notification permission once
 function requestNotificationPermission() {
   if ('Notification' in window && Notification.permission === 'default') {
     Notification.requestPermission()
@@ -22,10 +21,7 @@ function requestNotificationPermission() {
 
 function sendNotification(senderName: string, content: string) {
   if ('Notification' in window && Notification.permission === 'granted') {
-    new Notification(`💌 ${senderName}`, {
-      body: content,
-      icon: '/favicon.ico',
-    })
+    new Notification(`💌 ${senderName}`, { body: content, icon: '/favicon.ico' })
   }
 }
 
@@ -37,20 +33,23 @@ export default function ChatPage() {
   const [thread, setThread] = useState<Message[]>([])
   const [lookup, setLookup] = useState('')
   const [text, setText] = useState('')
-  const [loading, setLoading] = useState(true)
+  const [loadingConvos, setLoadingConvos] = useState(true)
+  const [loadingThread, setLoadingThread] = useState(false)
   const [sending, setSending] = useState(false)
-  const [error, setError] = useState<string | null>(null)
+  const [lookupError, setLookupError] = useState<string | null>(null)
+  const [sendError, setSendError] = useState<string | null>(null)
   const bottomRef = useRef<HTMLDivElement>(null)
-  // Track message ids we've already notified about to avoid duplicate notifications
   const notifiedIds = useRef<Set<string>>(new Set())
+  const activePartnerRef = useRef<Profile | null>(null)
+  activePartnerRef.current = activePartner
 
   const me = profile
 
-  useEffect(() => {
-    requestNotificationPermission()
-  }, [])
+  useEffect(() => { requestNotificationPermission() }, [])
 
-  // ---- Conversations: everyone the current user has exchanged messages with
+  // ----------------------------------------------------------------
+  // Fetch conversation list
+  // ----------------------------------------------------------------
   const fetchConversations = useCallback(async () => {
     if (!me) return
     const { data } = await supabase
@@ -61,152 +60,124 @@ export default function ChatPage() {
       .limit(400)
 
     const messages = (data as Message[]) ?? []
-    const partnerIds = Array.from(
-      new Set(
-        messages.map((m) => (m.sender_id === me.id ? m.recipient_id : m.sender_id))
-      )
-    )
 
-    if (partnerIds.length === 0) {
-      setConversations([])
-      return
-    }
+    const partnerIds = Array.from(new Set(
+      messages.map((m) => m.sender_id === me.id ? m.recipient_id : m.sender_id)
+    ))
+
+    if (partnerIds.length === 0) { setConversations([]); return }
 
     const { data: partnerRows } = await supabase
-      .from('profiles')
-      .select('*')
-      .in('id', partnerIds)
+      .from('profiles').select('*').in('id', partnerIds)
     const partners = (partnerRows as Profile[]) ?? []
 
-    // newest message + unread count per partner
     const lastByPartner = new Map<string, Message>()
     const unreadByPartner = new Map<string, number>()
 
     for (const m of messages) {
-      const partnerId = m.sender_id === me.id ? m.recipient_id : m.sender_id
-      if (!lastByPartner.has(partnerId)) lastByPartner.set(partnerId, m)
-
-      // Only count messages sent TO me by this partner that I haven't read yet
-      if (m.recipient_id === me.id && m.sender_id !== me.id && !m.read_at) {
+      const pid = m.sender_id === me.id ? m.recipient_id : m.sender_id
+      if (!lastByPartner.has(pid)) lastByPartner.set(pid, m)
+      if (m.recipient_id === me.id && !m.read_at) {
         unreadByPartner.set(m.sender_id, (unreadByPartner.get(m.sender_id) ?? 0) + 1)
       }
     }
 
-    // Fire notifications for new incoming messages we haven't seen yet
+    // Browser notifications for new messages not yet seen
     for (const m of messages) {
-      if (
-        m.sender_id !== me.id &&
-        !m.read_at &&
-        !notifiedIds.current.has(m.id)
-      ) {
+      if (m.sender_id !== me.id && !m.read_at && !notifiedIds.current.has(m.id)) {
         notifiedIds.current.add(m.id)
-        const sender = partners.find((p) => p.id === m.sender_id)
-        const senderName = sender?.display_name ?? sender?.username ?? 'Someone'
-        // Don't notify if we're already looking at that thread
-        setActivePartner((current) => {
-          if (current?.id !== m.sender_id) {
-            sendNotification(senderName, m.content)
-          }
-          return current
-        })
+        if (activePartnerRef.current?.id !== m.sender_id) {
+          const sender = partners.find((p) => p.id === m.sender_id)
+          sendNotification(sender?.display_name ?? sender?.username ?? 'Someone', m.content)
+        }
       }
     }
 
     const list: Conversation[] = partners
       .map((partner) => {
         const lastMessage = lastByPartner.get(partner.id)
-        return lastMessage
-          ? { partner, lastMessage, unread: unreadByPartner.get(partner.id) ?? 0 }
-          : null
+        return lastMessage ? { partner, lastMessage, unread: unreadByPartner.get(partner.id) ?? 0 } : null
       })
       .filter((c): c is Conversation => c !== null)
-      .sort(
-        (a, b) =>
-          new Date(b.lastMessage.created_at).getTime() -
-          new Date(a.lastMessage.created_at).getTime()
+      .sort((a, b) =>
+        new Date(b.lastMessage.created_at).getTime() - new Date(a.lastMessage.created_at).getTime()
       )
 
     setConversations(list)
   }, [me])
 
-  // ---- Thread with one partner
-  const fetchThread = useCallback(async () => {
-    if (!me || !activePartner) return
+  // ----------------------------------------------------------------
+  // Fetch + mark-as-read a thread
+  // ----------------------------------------------------------------
+  const fetchThread = useCallback(async (partner: Profile, showSpinner = false) => {
+    if (!me) return
+    if (showSpinner) setLoadingThread(true)
+
     const [sent, received] = await Promise.all([
-      supabase
-        .from('messages')
-        .select('*')
-        .eq('sender_id', me.id)
-        .eq('recipient_id', activePartner.id)
-        .order('created_at', { ascending: true })
-        .limit(300),
-      supabase
-        .from('messages')
-        .select('*')
-        .eq('sender_id', activePartner.id)
-        .eq('recipient_id', me.id)
-        .order('created_at', { ascending: true })
-        .limit(300),
+      supabase.from('messages').select('*')
+        .eq('sender_id', me.id).eq('recipient_id', partner.id)
+        .order('created_at', { ascending: true }).limit(300),
+      supabase.from('messages').select('*')
+        .eq('sender_id', partner.id).eq('recipient_id', me.id)
+        .order('created_at', { ascending: true }).limit(300),
     ])
 
-    const merged = [...((sent.data as Message[]) ?? []), ...((received.data as Message[]) ?? [])]
-    merged.sort((a, b) => new Date(a.created_at).getTime() - new Date(b.created_at).getTime())
-    setThread(merged)
+    const merged = [
+      ...((sent.data as Message[]) ?? []),
+      ...((received.data as Message[]) ?? []),
+    ].sort((a, b) => new Date(a.created_at).getTime() - new Date(b.created_at).getTime())
 
-    // Mark incoming messages as read
-    await supabase
-      .from('messages')
+    setThread(merged)
+    if (showSpinner) setLoadingThread(false)
+
+    // Mark as read — this is what clears the badge
+    await supabase.from('messages')
       .update({ read_at: new Date().toISOString() })
-      .eq('sender_id', activePartner.id)
+      .eq('sender_id', partner.id)
       .eq('recipient_id', me.id)
       .is('read_at', null)
 
-    // Update nav badge and conversation list AFTER the read_at update completes
-    await refreshUnread()
-    await fetchConversations()
-  }, [me, activePartner, refreshUnread, fetchConversations])
+    // Refresh counts only after the update is committed
+    await Promise.all([refreshUnread(), fetchConversations()])
+  }, [me, refreshUnread, fetchConversations])
 
+  // Initial load
   useEffect(() => {
     if (!me) return
-    fetchConversations().finally(() => setLoading(false))
+    fetchConversations().finally(() => setLoadingConvos(false))
   }, [me, fetchConversations])
 
+  // Auto-fetch thread when active partner changes
   useEffect(() => {
-    fetchThread()
-  }, [fetchThread])
+    if (activePartner) fetchThread(activePartner, true)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activePartner?.id])
 
-  // Poll every 5 seconds to keep things fresh
+  // Poll every 5 seconds
   useEffect(() => {
     if (!me) return
     const id = setInterval(() => {
       fetchConversations()
-      if (activePartner) fetchThread()
+      if (activePartnerRef.current) fetchThread(activePartnerRef.current)
     }, 5000)
     return () => clearInterval(id)
-  }, [me, activePartner, fetchConversations, fetchThread])
+  }, [me, fetchConversations, fetchThread])
 
+  // Scroll to bottom when thread updates
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' })
   }, [thread])
 
-  // Deep link support: /chat?u=username opens that thread directly
-  const openThread = (partner: Profile) => {
-    setActivePartner(partner)
-    setThread([])
-    setError(null)
-    if (searchParams.get('u')) setSearchParams({}, { replace: true })
-  }
-
+  // Deep-link: /chat?u=username
   useEffect(() => {
     const u = searchParams.get('u')
-    if (!u || !me || activePartner) return
-    supabase
-      .from('profiles')
-      .select('*')
-      .eq('username', u.toLowerCase().trim())
-      .single()
+    if (!u || !me) return
+    supabase.from('profiles').select('*').eq('username', u.toLowerCase().trim()).single()
       .then(({ data }) => {
-        if (data) openThread(data as Profile)
+        if (data) {
+          setActivePartner(data as Profile)
+          setSearchParams({}, { replace: true })
+        }
       })
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [searchParams, me])
@@ -214,216 +185,221 @@ export default function ChatPage() {
   const handleLookup = async (e: React.FormEvent) => {
     e.preventDefault()
     if (!lookup.trim()) return
-    setError(null)
+    setLookupError(null)
     const clean = lookup.toLowerCase().trim()
-    const { data } = await supabase
-      .from('profiles')
-      .select('*')
-      .eq('username', clean)
-      .single()
-
-    if (!data) {
-      setError(`No user found with the username "${clean}".`)
-      return
-    }
+    const { data } = await supabase.from('profiles').select('*').eq('username', clean).single()
+    if (!data) { setLookupError(`No user found: "${clean}".`); return }
     setLookup('')
-    openThread(data as Profile)
+    setActivePartner(data as Profile)
   }
 
   const handleSend = async (e: React.FormEvent) => {
     e.preventDefault()
     if (!me || !activePartner || !text.trim() || sending) return
+    setSendError(null)
     setSending(true)
 
-    const { data, error: insertError } = await supabase
-      .from('messages')
-      .insert({
-        sender_id: me.id,
-        recipient_id: activePartner.id,
-        content: text.trim(),
-      })
-      .select()
-      .single()
+    const { data, error } = await supabase.from('messages')
+      .insert({ sender_id: me.id, recipient_id: activePartner.id, content: text.trim() })
+      .select().single()
 
-    if (!insertError && data) {
+    if (!error && data) {
       setThread((prev) => [...prev, data as Message])
       setText('')
       fetchConversations()
-    } else if (insertError) {
-      setError(insertError.message)
+    } else if (error) {
+      setSendError(error.message)
     }
     setSending(false)
   }
 
   if (!me) return null
 
-  const partnerName = (p: Profile) => p.display_name ?? p.username
+  const name = (p: Profile) => p.display_name ?? p.username
 
   return (
-    <div className="max-w-4xl mx-auto px-4 py-6">
-      {/* Header */}
-      <div className="flex items-center gap-3 mb-6">
-        <div className="w-10 h-10 rounded-2xl bg-gradient-to-br from-brand-400 to-accent-500 flex items-center justify-center shadow-md">
-          <MessagesSquare className="w-5 h-5 text-white" />
-        </div>
-        <div>
-          <h1 className="text-2xl font-bold text-gray-900">Chats</h1>
-          <p className="text-sm text-brand-500">Message people by their username 💌</p>
-        </div>
-      </div>
+    <div className="absolute inset-0 flex overflow-hidden">
 
-      <div className="grid md:grid-cols-[300px,1fr] gap-4">
-        {/* Left: conversations + username lookup */}
-        <div className={cn('bg-white rounded-3xl border border-brand-100 shadow-sm overflow-hidden', activePartner && 'hidden md:block')}>
-          {/* Search bar */}
-          <form onSubmit={handleLookup} className="p-4 border-b border-brand-50">
+      {/* ── LEFT PANEL: conversation list ── */}
+      <div className={cn(
+        'flex flex-col bg-white border-r border-brand-100',
+        // Mobile: full width when no thread open, hidden when thread open
+        activePartner ? 'hidden md:flex md:w-80 lg:w-96' : 'flex w-full md:w-80 lg:w-96'
+      )}>
+        {/* Header */}
+        <div className="px-5 pt-5 pb-3 border-b border-brand-50">
+          <div className="flex items-center gap-3 mb-4">
+            <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-brand-400 to-accent-500 flex items-center justify-center shadow-sm">
+              <MessagesSquare className="w-4 h-4 text-white" />
+            </div>
+            <h1 className="text-lg font-bold text-gray-900">Chats</h1>
+          </div>
+          {/* Search / new chat */}
+          <form onSubmit={handleLookup}>
             <div className="relative">
               <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-brand-300" />
               <input
                 type="text"
                 value={lookup}
-                onChange={(e) => setLookup(e.target.value)}
-                placeholder="Start chat: username…"
-                className="w-full pl-9 pr-3 py-2.5 rounded-xl border border-brand-200 bg-brand-50/50 text-sm focus:outline-none focus:ring-2 focus:ring-brand-400 focus:border-transparent"
+                onChange={(e) => { setLookup(e.target.value); setLookupError(null) }}
+                placeholder="Search username to chat…"
+                className="w-full pl-9 pr-3 py-2 rounded-xl border border-brand-200 bg-brand-50/50 text-sm focus:outline-none focus:ring-2 focus:ring-brand-400 focus:border-transparent"
               />
             </div>
-            {error && <p className="text-xs text-red-500 mt-2">{error}</p>}
+            {lookupError && <p className="text-xs text-red-500 mt-1.5">{lookupError}</p>}
           </form>
-
-          {/* Previous conversations */}
-          <div className="max-h-[60vh] overflow-y-auto divide-y divide-brand-50">
-            {loading ? (
-              <div className="flex items-center justify-center gap-2 py-8 text-brand-400 text-sm">
-                <Loader2 className="w-4 h-4 animate-spin" /> Loading chats…
-              </div>
-            ) : conversations.length === 0 ? (
-              <p className="text-center text-gray-400 text-xs py-8 px-4">
-                No chats yet. Look someone up by their username above. 💌
-              </p>
-            ) : (
-              conversations.map(({ partner, lastMessage, unread }) => {
-                const mine = lastMessage.sender_id === me.id
-                const hasUnread = unread > 0 && activePartner?.id !== partner.id
-                return (
-                  <button
-                    key={partner.id}
-                    onClick={() => openThread(partner)}
-                    className={cn(
-                      'w-full flex items-center gap-3 px-4 py-3 text-left hover:bg-brand-50/50 transition',
-                      activePartner?.id === partner.id && 'bg-brand-50'
-                    )}
-                  >
-                    {/* Avatar */}
-                    <div className="relative flex-shrink-0">
-                      <div className="w-9 h-9 rounded-full bg-gradient-to-br from-brand-300 to-accent-400 flex items-center justify-center text-white font-bold text-sm">
-                        {partnerName(partner)[0]?.toUpperCase() ?? '?'}
-                      </div>
-                      {hasUnread && (
-                        <span className="absolute -top-1 -right-1 min-w-[16px] h-4 px-1 rounded-full bg-brand-500 text-white text-[9px] font-bold flex items-center justify-center">
-                          {unread > 9 ? '9+' : unread}
-                        </span>
-                      )}
-                    </div>
-
-                    {/* Name + preview */}
-                    <div className="flex-1 min-w-0">
-                      <p className={cn('text-sm truncate', hasUnread ? 'font-bold text-gray-900' : 'font-semibold text-gray-800')}>
-                        {partnerName(partner)}
-                      </p>
-                      <p className={cn('text-xs truncate', hasUnread ? 'text-gray-700 font-medium' : 'text-gray-400')}>
-                        {mine ? 'You: ' : ''}{lastMessage.content}
-                      </p>
-                    </div>
-
-                    {/* Time */}
-                    <span className="text-[10px] text-gray-300 flex-shrink-0">
-                      {formatDistanceToNow(new Date(lastMessage.created_at), { addSuffix: false })}
-                    </span>
-                  </button>
-                )
-              })
-            )}
-          </div>
         </div>
 
-        {/* Right: thread */}
-        <div className="bg-white rounded-3xl border border-brand-100 shadow-sm flex flex-col h-[70vh]">
-          {activePartner ? (
-            <>
-              <div className="flex items-center gap-3 px-5 py-3.5 border-b border-brand-100">
-                <button
-                  onClick={() => setActivePartner(null)}
-                  className="md:hidden text-brand-500"
-                  title="Back to chats"
-                >
-                  <ArrowLeft className="w-5 h-5" />
-                </button>
-                <div className="w-9 h-9 rounded-full bg-gradient-to-br from-brand-300 to-accent-400 flex items-center justify-center text-white font-bold text-sm">
-                  {partnerName(activePartner)[0]?.toUpperCase() ?? '?'}
-                </div>
-                <div className="min-w-0">
-                  <p className="text-sm font-semibold text-gray-800 truncate">{partnerName(activePartner)}</p>
-                  <p className="text-xs text-brand-400 truncate">@{activePartner.username}</p>
-                </div>
-              </div>
-
-              <div className="flex-1 overflow-y-auto px-5 py-4 space-y-2">
-                {thread.length === 0 ? (
-                  <p className="text-center text-gray-400 text-xs py-8">
-                    Say hi to @{activePartner.username} 👋
-                  </p>
-                ) : (
-                  thread.map((m) => {
-                    const mine = m.sender_id === me.id
-                    return (
-                      <div key={m.id} className={cn('flex', mine ? 'justify-end' : 'justify-start')}>
-                        <div
-                          className={cn(
-                            'max-w-[75%] px-4 py-2 rounded-2xl text-sm',
-                            mine
-                              ? 'bg-gradient-to-r from-brand-500 to-accent-500 text-white rounded-br-sm'
-                              : 'bg-brand-50 text-gray-700 rounded-bl-sm'
-                          )}
-                        >
-                          <p className="whitespace-pre-wrap break-words">{m.content}</p>
-                          <p className={cn('text-[10px] mt-0.5', mine ? 'text-white/70' : 'text-gray-400')}>
-                            {formatDistanceToNow(new Date(m.created_at), { addSuffix: false })} ago
-                          </p>
-                        </div>
-                      </div>
-                    )
-                  })
-                )}
-                <div ref={bottomRef} />
-              </div>
-
-              <form onSubmit={handleSend} className="px-5 py-4 border-t border-brand-100 flex gap-3 items-center">
-                <input
-                  type="text"
-                  value={text}
-                  onChange={(e) => setText(e.target.value)}
-                  placeholder={`Message @${activePartner.username}…`}
-                  className="flex-1 px-4 py-2.5 rounded-2xl border border-brand-200 bg-brand-50 text-sm focus:outline-none focus:ring-2 focus:ring-brand-400 focus:border-transparent"
-                />
-                <button
-                  type="submit"
-                  disabled={!text.trim() || sending}
-                  className="w-10 h-10 rounded-full bg-gradient-to-br from-brand-500 to-accent-500 text-white flex items-center justify-center shadow-md disabled:opacity-50 hover:shadow-lg transition"
-                >
-                  {sending ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
-                </button>
-              </form>
-            </>
-          ) : (
-            <div className="hidden md:flex flex-col items-center justify-center h-full text-center px-8 gap-3">
-              <span className="text-4xl">💌</span>
-              <p className="text-sm font-semibold text-gray-600">Pick a chat to start messaging</p>
-              <p className="text-xs text-gray-400">
-                Or search any username on the left to start a brand-new conversation.
-              </p>
+        {/* Conversation rows */}
+        <div className="flex-1 overflow-y-auto divide-y divide-brand-50">
+          {loadingConvos ? (
+            <div className="flex items-center justify-center gap-2 py-10 text-brand-400 text-sm">
+              <Loader2 className="w-4 h-4 animate-spin" /> Loading…
             </div>
+          ) : conversations.length === 0 ? (
+            <p className="text-center text-gray-400 text-xs py-10 px-5">
+              No chats yet. Search a username above to start one. 💌
+            </p>
+          ) : (
+            conversations.map(({ partner, lastMessage, unread }) => {
+              const isActive = activePartner?.id === partner.id
+              const hasUnread = unread > 0 && !isActive
+              const mine = lastMessage.sender_id === me.id
+              return (
+                <button
+                  key={partner.id}
+                  onClick={() => setActivePartner(partner)}
+                  className={cn(
+                    'w-full flex items-center gap-3 px-4 py-3 text-left transition-colors',
+                    isActive ? 'bg-brand-50' : 'hover:bg-brand-50/60'
+                  )}
+                >
+                  {/* Avatar + unread dot */}
+                  <div className="relative flex-shrink-0">
+                    <div className="w-10 h-10 rounded-full bg-gradient-to-br from-brand-300 to-accent-400 flex items-center justify-center text-white font-bold text-sm">
+                      {name(partner)[0]?.toUpperCase() ?? '?'}
+                    </div>
+                    {hasUnread && (
+                      <span className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-brand-500 text-white text-[9px] font-bold flex items-center justify-center leading-none">
+                        {unread > 9 ? '9+' : unread}
+                      </span>
+                    )}
+                  </div>
+
+                  {/* Name + preview */}
+                  <div className="flex-1 min-w-0">
+                    <div className="flex items-baseline justify-between gap-1">
+                      <p className={cn('text-sm truncate', hasUnread ? 'font-bold text-gray-900' : 'font-semibold text-gray-700')}>
+                        {name(partner)}
+                      </p>
+                      <span className="text-[10px] text-gray-300 flex-shrink-0 whitespace-nowrap">
+                        {formatDistanceToNow(new Date(lastMessage.created_at), { addSuffix: false })}
+                      </span>
+                    </div>
+                    <p className={cn('text-xs truncate', hasUnread ? 'text-gray-700 font-medium' : 'text-gray-400')}>
+                      {mine ? 'You: ' : ''}{lastMessage.content}
+                    </p>
+                  </div>
+                </button>
+              )
+            })
           )}
         </div>
+      </div>
+
+      {/* ── RIGHT PANEL: thread ── */}
+      <div className={cn(
+        'flex-1 flex flex-col bg-white',
+        !activePartner && 'hidden md:flex'
+      )}>
+        {activePartner ? (
+          <>
+            {/* Thread header */}
+            <div className="flex items-center gap-3 px-5 py-3.5 border-b border-brand-100 bg-white">
+              <button
+                onClick={() => setActivePartner(null)}
+                className="md:hidden text-brand-500 mr-1"
+                title="Back"
+              >
+                ←
+              </button>
+              <div className="w-9 h-9 rounded-full bg-gradient-to-br from-brand-300 to-accent-400 flex items-center justify-center text-white font-bold text-sm flex-shrink-0">
+                {name(activePartner)[0]?.toUpperCase() ?? '?'}
+              </div>
+              <div className="min-w-0">
+                <p className="text-sm font-semibold text-gray-800 truncate">{name(activePartner)}</p>
+                <p className="text-xs text-brand-400">@{activePartner.username}</p>
+              </div>
+            </div>
+
+            {/* Messages */}
+            <div className="flex-1 overflow-y-auto px-5 py-4 space-y-2 bg-brand-50/30">
+              {loadingThread ? (
+                <div className="flex items-center justify-center gap-2 py-10 text-brand-400 text-sm">
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                </div>
+              ) : thread.length === 0 ? (
+                <p className="text-center text-gray-400 text-xs py-10">
+                  Say hi to @{activePartner.username} 👋
+                </p>
+              ) : (
+                thread.map((m) => {
+                  const mine = m.sender_id === me.id
+                  return (
+                    <div key={m.id} className={cn('flex', mine ? 'justify-end' : 'justify-start')}>
+                      <div className={cn(
+                        'max-w-[72%] px-4 py-2 rounded-2xl text-sm shadow-sm',
+                        mine
+                          ? 'bg-gradient-to-r from-brand-500 to-accent-500 text-white rounded-br-sm'
+                          : 'bg-white text-gray-700 rounded-bl-sm border border-brand-100'
+                      )}>
+                        <p className="whitespace-pre-wrap break-words">{m.content}</p>
+                        <p className={cn('text-[10px] mt-1', mine ? 'text-white/60 text-right' : 'text-gray-400')}>
+                          {formatDistanceToNow(new Date(m.created_at), { addSuffix: false })} ago
+                          {mine && m.read_at && <span className="ml-1">✓✓</span>}
+                          {mine && !m.read_at && <span className="ml-1">✓</span>}
+                        </p>
+                      </div>
+                    </div>
+                  )
+                })
+              )}
+              <div ref={bottomRef} />
+            </div>
+
+            {/* Send bar */}
+            {sendError && (
+              <p className="text-xs text-red-500 px-5 py-1">{sendError}</p>
+            )}
+            <form onSubmit={handleSend} className="flex items-center gap-3 px-5 py-3.5 border-t border-brand-100 bg-white">
+              <input
+                type="text"
+                value={text}
+                onChange={(e) => setText(e.target.value)}
+                placeholder={`Message @${activePartner.username}…`}
+                className="flex-1 px-4 py-2.5 rounded-2xl border border-brand-200 bg-brand-50 text-sm focus:outline-none focus:ring-2 focus:ring-brand-400 focus:border-transparent"
+              />
+              <button
+                type="submit"
+                disabled={!text.trim() || sending}
+                className="w-10 h-10 rounded-full bg-gradient-to-br from-brand-500 to-accent-500 text-white flex items-center justify-center shadow-md disabled:opacity-50 hover:shadow-lg transition flex-shrink-0"
+              >
+                {sending ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
+              </button>
+            </form>
+          </>
+        ) : (
+          /* Empty state — desktop only */
+          <div className="flex flex-col items-center justify-center h-full text-center px-10 gap-4">
+            <div className="w-16 h-16 rounded-2xl bg-gradient-to-br from-brand-100 to-accent-100 flex items-center justify-center">
+              <MessagesSquare className="w-8 h-8 text-brand-400" />
+            </div>
+            <p className="text-sm font-semibold text-gray-600">Select a chat to start messaging</p>
+            <p className="text-xs text-gray-400 max-w-xs">
+              Your conversations appear on the left. Search a username to start a new one.
+            </p>
+          </div>
+        )}
       </div>
     </div>
   )
