@@ -85,18 +85,29 @@ export default function TrendzPage() {
     fetchItems()
   }, [activeHours])
 
-  // Keep the ranking fresh: refetch every minute, re-render the stamp more often
+  // Keep the ranking fresh only while the student is actually looking at the
+  // tab: poll every minute when visible, stop entirely when hidden, and fetch
+  // immediately on return if the data is older than a minute.
   useEffect(() => {
-    const refetch = setInterval(() => fetchTrending(activeHours), 60_000)
+    const refetch = setInterval(() => {
+      if (document.visibilityState === 'visible') fetchTrending(activeHours)
+    }, 60_000)
     const ticker = setInterval(() => {
       const stampDate = lastUpdated.current
       if (!stampDate) return
       const seconds = Math.max(0, Math.round((Date.now() - stampDate.getTime()) / 1000))
       setStamp(seconds < 60 ? `${seconds}s ago` : `${Math.round(seconds / 60)}m ago`)
     }, 15_000)
+    const onVisibility = () => {
+      if (document.visibilityState !== 'visible') return
+      const stampDate = lastUpdated.current
+      if (!stampDate || Date.now() - stampDate.getTime() > 60_000) fetchTrending(activeHours)
+    }
+    document.addEventListener('visibilitychange', onVisibility)
     return () => {
       clearInterval(refetch)
       clearInterval(ticker)
+      document.removeEventListener('visibilitychange', onVisibility)
     }
   }, [activeHours])
 

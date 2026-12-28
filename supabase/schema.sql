@@ -323,7 +323,7 @@ as $$
       p.id,
       p.section,
       p.title,
-      left(p.content, 220) as snippet,
+      left(p.content, 220) as content,
       p.image_url,
       p.created_at,
       a.username as author_username,

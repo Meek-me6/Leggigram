@@ -5,6 +5,8 @@ import { formatDistanceToNow } from 'date-fns'
 const GNEWS_API_KEY = import.meta.env.VITE_GNEWS_API_KEY as string | undefined
 const CACHE_KEY = 'leggigram:ghana-trends'
 const CACHE_TTL_MS = 15 * 60 * 1000 // keeps us inside GNews' daily request quota
+// Randomise the expiry per browser so many students don't all hit GNews at once
+const TTL_JITTER_MS = 5 * 60 * 1000
 
 interface AutoTrend {
   id: string
@@ -104,28 +106,43 @@ export default function AutoTrends() {
       setLoading(false)
       return
     }
-    setLoading(true)
-    setError(null)
 
-    try {
-      if (!force) {
-        const cached = localStorage.getItem(CACHE_KEY)
-        if (cached) {
-          const parsed = JSON.parse(cached) as { savedAt: number; items: AutoTrend[] }
-          if (Date.now() - parsed.savedAt < CACHE_TTL_MS) {
-            setItems(parsed.items)
-            setLoading(false)
-            return
-          }
-        }
+    const cached = localStorage.getItem(CACHE_KEY)
+    let stale: { savedAt: number; items: AutoTrend[] } | null = null
+    if (cached) {
+      try {
+        stale = JSON.parse(cached)
+      } catch {
+        localStorage.removeItem(CACHE_KEY)
       }
+    }
 
+    // Fresh cache (expiry jittered per browser) serves straight from storage.
+    if (!force && stale && Date.now() - stale.savedAt < CACHE_TTL_MS + Math.random() * TTL_JITTER_MS) {
+      setItems(stale.items)
+      setLoading(false)
+      return
+    }
+
+    // Expired cache: paint what we already have, then revalidate in the
+    // background. Never touch GNews while the tab is hidden.
+    if (stale && !force) {
+      setItems(stale.items)
+      setLoading(false)
+    } else {
+      setLoading(true)
+    }
+    if (document.visibilityState !== 'visible') return
+
+    setError(null)
+    try {
       const fresh = await fetchGhanaTrends()
       if (fresh.length === 0) throw new Error('GNews returned no Ghana trends.')
       setItems(fresh)
       localStorage.setItem(CACHE_KEY, JSON.stringify({ savedAt: Date.now(), items: fresh }))
     } catch (err) {
-      setError('Could not load Ghana trends right now.')
+      // Keep the cached items on screen; only surface an error when we had nothing.
+      if (!stale) setError('Could not load Ghana trends right now.')
       console.error(err)
     } finally {
       setLoading(false)
