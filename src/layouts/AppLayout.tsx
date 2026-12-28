@@ -13,6 +13,7 @@ import {
   Menu,
   X,
   PlusCircle,
+  MessagesSquare,
 } from 'lucide-react'
 import CreatePostModal from '@/components/CreatePostModal'
 
@@ -21,6 +22,7 @@ const navItems = [
   { to: '/scoop', label: 'Scoop', icon: Zap, emoji: '✍️', description: 'Admin in verse' },
   { to: '/trendz', label: 'Trendz', icon: TrendingUp, emoji: '🔥', description: 'What\'s popping' },
   { to: '/news', label: 'News', icon: Newspaper, emoji: '📰', description: 'Ghana & the world' },
+  { to: '/chat', label: 'Chats', icon: MessagesSquare, emoji: '💌', description: 'Message by username' },
 ]
 
 export default function AppLayout() {

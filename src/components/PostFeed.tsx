@@ -95,6 +95,10 @@ export default function PostFeed({ section, emptyMessage = 'Nothing posted here 
     setPosts((prev) => prev.map((p) => (p.id === updated.id ? updated : p)))
   }
 
+  const handleRemove = (postId: string) => {
+    setPosts((prev) => prev.filter((p) => p.id !== postId))
+  }
+
   if (loading) {
     return (
       <div className="flex flex-col items-center justify-center py-20 text-brand-400 gap-3">
@@ -116,7 +120,7 @@ export default function PostFeed({ section, emptyMessage = 'Nothing posted here 
   return (
     <div className="space-y-4">
       {posts.map((post) => (
-        <PostCard key={post.id} post={post} onUpdate={handleUpdate} />
+        <PostCard key={post.id} post={post} onUpdate={handleUpdate} onRemove={handleRemove} />
       ))}
     </div>
   )

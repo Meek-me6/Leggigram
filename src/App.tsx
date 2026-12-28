@@ -8,6 +8,7 @@ import ScoopPage from '@/pages/ScoopPage'
 import TrendzPage from '@/pages/TrendzPage'
 import NewsPage from '@/pages/NewsPage'
 import AdminPage from '@/pages/AdminPage'
+import ChatPage from '@/pages/ChatPage'
 
 export default function App() {
   return (
@@ -29,6 +30,7 @@ export default function App() {
             <Route path="scoop" element={<ScoopPage />} />
             <Route path="trendz" element={<TrendzPage />} />
             <Route path="news" element={<NewsPage />} />
+            <Route path="chat" element={<ChatPage />} />
             <Route
               path="admin"
               element={

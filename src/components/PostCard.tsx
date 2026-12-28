@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { formatDistanceToNow } from 'date-fns'
-import { Heart, MessageCircle, SmilePlus, Pin } from 'lucide-react'
+import { Heart, MessageCircle, SmilePlus, Pin, Trash2, Loader2 } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { supabase } from '@/lib/supabase'
 import { useAuth } from '@/contexts/AuthContext'
@@ -12,13 +12,45 @@ const REACTIONS: ReactionType[] = ['❤️', '😂', '😮', '😢', '🔥', '�
 interface PostCardProps {
   post: Post
   onUpdate: (updated: Post) => void
+  onRemove: (postId: string) => void
 }
 
-export default function PostCard({ post, onUpdate }: PostCardProps) {
+export default function PostCard({ post, onUpdate, onRemove }: PostCardProps) {
   const { profile } = useAuth()
   const [showReactions, setShowReactions] = useState(false)
   const [showComments, setShowComments] = useState(false)
   const [likeLoading, setLikeLoading] = useState(false)
+  const [deleting, setDeleting] = useState(false)
+
+  const canDelete =
+    !!profile && (profile.id === post.author_id || profile.role === 'admin')
+
+  const handleDelete = async () => {
+    if (!profile || deleting) return
+    if (!window.confirm('Delete this post? This cannot be undone.')) return
+    setDeleting(true)
+
+    const { error } = await supabase.rpc('delete_post', {
+      p_user_id: profile.id,
+      p_post_id: post.id,
+    })
+
+    if (error) {
+      setDeleting(false)
+      return
+    }
+
+    // Best-effort cleanup of the stored image
+    if (post.image_url) {
+      const marker = '/post-images/'
+      const idx = post.image_url.indexOf(marker)
+      if (idx !== -1) {
+        await supabase.storage.from('post-images').remove([decodeURIComponent(post.image_url.slice(idx + marker.length))])
+      }
+    }
+
+    onRemove(post.id)
+  }
 
   const handleLike = async () => {
     if (!profile || likeLoading) return
@@ -91,12 +123,24 @@ export default function PostCard({ post, onUpdate }: PostCardProps) {
                 <p className="text-xs text-gray-400">{timeAgo}</p>
               </div>
             </div>
-            {post.is_pinned && (
-              <div className="flex items-center gap-1 text-brand-400 bg-brand-50 px-2 py-1 rounded-full text-xs font-medium">
-                <Pin className="w-3 h-3" />
-                Pinned
-              </div>
-            )}
+            <div className="flex items-center gap-2">
+              {post.is_pinned && (
+                <div className="flex items-center gap-1 text-brand-400 bg-brand-50 px-2 py-1 rounded-full text-xs font-medium">
+                  <Pin className="w-3 h-3" />
+                  Pinned
+                </div>
+              )}
+              {canDelete && (
+                <button
+                  onClick={handleDelete}
+                  disabled={deleting}
+                  title="Delete post"
+                  className="flex items-center justify-center w-7 h-7 rounded-full text-gray-400 hover:text-red-500 hover:bg-red-50 transition disabled:opacity-50"
+                >
+                  {deleting ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Trash2 className="w-3.5 h-3.5" />}
+                </button>
+              )}
+            </div>
           </div>
 
           {/* Title */}

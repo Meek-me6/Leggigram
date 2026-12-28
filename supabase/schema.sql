@@ -45,6 +45,10 @@ create table posts (
 );
 
 create index posts_section_idx on posts (section, created_at desc);
+-- NOTE: there is intentionally no update/delete policy on posts.
+-- The client uses the anon key with no PostgREST session, so
+-- current_setting()-based policies can never match. Deletion is
+-- performed through the delete_post() RPC further below.
 
 -- Auto-update updated_at
 create or replace function update_updated_at()
@@ -94,6 +98,23 @@ create table reactions (
   created_at timestamptz not null default now(),
   unique (post_id, user_id)
 );
+
+-- ----------------------------------------------------------------
+-- MESSAGES (chat between users)
+-- ----------------------------------------------------------------
+create table messages (
+  id           uuid primary key default gen_random_uuid(),
+  sender_id    uuid not null references profiles(id) on delete cascade,
+  recipient_id uuid not null references profiles(id) on delete cascade,
+  content      text not null,
+  read_at      timestamptz,
+  created_at   timestamptz not null default now(),
+  constraint messages_no_self_chat check (sender_id <> recipient_id)
+);
+
+create index messages_sender_idx on messages (sender_id, created_at desc);
+create index messages_recipient_idx on messages (recipient_id, created_at desc);
+create index messages_pair_idx on messages (sender_id, recipient_id, created_at desc);
 
 -- ----------------------------------------------------------------
 -- TRENDZ ITEMS  (curated links added by posters)
@@ -164,6 +185,113 @@ end;
 $$;
 
 -- ----------------------------------------------------------------
+-- RPC: delete_post
+-- Lets a post's author (or any admin) delete one of their posts.
+-- Likes, comments and reactions cascade automatically.
+-- ----------------------------------------------------------------
+create or replace function delete_post(
+  p_user_id uuid,
+  p_post_id uuid
+)
+returns boolean
+language plpgsql
+security definer
+as $$
+declare
+  v_post posts;
+begin
+  select * into v_post from posts where id = p_post_id;
+
+  if v_post.id is null then
+    return false;
+  end if;
+
+  if not exists (
+    select 1 from profiles
+    where id = p_user_id
+      and (id = v_post.author_id or role = 'admin')
+  ) then
+    return false;
+  end if;
+
+  delete from posts where id = p_post_id;
+  return true;
+end;
+$$;
+
+-- ----------------------------------------------------------------
+-- RPC: reset_passkey
+-- Verifies the current passkey, then stores a new hash.
+-- ----------------------------------------------------------------
+create or replace function reset_passkey(
+  p_username          text,
+  p_current_passkey   text,
+  p_new_passkey       text
+)
+returns boolean
+language plpgsql
+security definer
+as $$
+declare
+  v_id   uuid;
+  v_hash text;
+begin
+  select id, passkey_hash into v_id, v_hash
+  from profiles
+  where username = lower(trim(p_username));
+
+  if v_id is null or v_hash is null then
+    return false;
+  end if;
+
+  if v_hash <> crypt(p_current_passkey, v_hash) then
+    return false;
+  end if;
+
+  if length(trim(p_new_passkey)) < 4 then
+    return false;
+  end if;
+
+  update profiles
+  set passkey_hash = crypt(p_new_passkey, gen_salt('bf'))
+  where id = v_id;
+
+  return true;
+end;
+$$;
+
+-- ----------------------------------------------------------------
+-- RPC: set_user_role
+-- Admin-only role management (direct table updates are blocked by
+-- RLS, which is why the admin panel needs this).
+-- ----------------------------------------------------------------
+create or replace function set_user_role(
+  p_admin_id uuid,
+  p_user_id  uuid,
+  p_role     user_role
+)
+returns boolean
+language plpgsql
+security definer
+as $$
+begin
+  if not exists (
+    select 1 from profiles
+    where id = p_admin_id and role = 'admin'
+  ) then
+    return false;
+  end if;
+
+  if p_admin_id = p_user_id then
+    return false; -- admins cannot change their own role
+  end if;
+
+  update profiles set role = p_role where id = p_user_id;
+  return true;
+end;
+$$;
+
+-- ----------------------------------------------------------------
 -- ROW LEVEL SECURITY
 -- ----------------------------------------------------------------
 
@@ -182,10 +310,6 @@ create policy "posts_insert" on posts for insert
       where id = author_id and role in ('poster', 'admin')
     )
   );
-create policy "posts_update" on posts for update
-  using (author_id = current_setting('app.current_user_id', true)::uuid);
-create policy "posts_delete" on posts for delete
-  using (author_id = current_setting('app.current_user_id', true)::uuid);
 
 -- likes: readable by all, managed by authenticated users
 alter table likes enable row level security;
@@ -206,6 +330,11 @@ create policy "reactions_select" on reactions for select using (true);
 create policy "reactions_insert" on reactions for insert with check (true);
 create policy "reactions_delete" on reactions for delete using (true);
 create policy "reactions_upsert" on reactions for update using (true);
+
+-- messages: readable by all, insertable by any signed-in app user
+alter table messages enable row level security;
+create policy "messages_select" on messages for select using (true);
+create policy "messages_insert" on messages for insert with check (true);
 
 -- trendz_items: readable by all, insertable by posters/admins
 alter table trendz_items enable row level security;

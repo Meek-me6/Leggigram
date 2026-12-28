@@ -1,6 +1,5 @@
 --delete posts
 --chatting using usernames
---vids is out, can take memory space since its on supabase
---trendz screen
+
 --password reset
 --

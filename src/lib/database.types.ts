@@ -58,6 +58,15 @@ export interface ReactionSummary {
   count: number
 }
 
+export interface Message {
+  id: string
+  sender_id: string
+  recipient_id: string
+  content: string
+  read_at: string | null
+  created_at: string
+}
+
 export interface TrendzItem {
   id: string
   author_id: string
@@ -102,6 +111,11 @@ export interface Database {
         Row: TrendzItem
         Insert: Omit<TrendzItem, 'id' | 'created_at' | 'author'>
         Update: Partial<Omit<TrendzItem, 'id' | 'created_at' | 'author'>>
+      }
+      messages: {
+        Row: Message
+        Insert: Omit<Message, 'id' | 'created_at' | 'read_at'>
+        Update: Partial<Pick<Message, 'read_at'>>
       }
     }
     Views: Record<string, never>

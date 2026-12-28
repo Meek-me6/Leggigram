@@ -34,6 +34,14 @@ export default function CreatePostModal({ onClose, defaultSection = 'campus_gist
     if (!file) return
 
     setError(null)
+
+    // Videos are intentionally unsupported: they take too much storage space.
+    if (!file.type.startsWith('image/')) {
+      setError('Only image uploads are allowed. Videos are not supported.')
+      e.target.value = ''
+      return
+    }
+
     setCompressing(true)
 
     try {

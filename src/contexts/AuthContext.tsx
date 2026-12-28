@@ -7,6 +7,7 @@ interface AuthContextValue {
   loading: boolean
   signIn: (username: string, passkey: string) => Promise<{ error: string | null }>
   signUp: (username: string, passkey: string, displayName?: string) => Promise<{ error: string | null }>
+  resetPasskey: (username: string, currentPasskey: string, newPasskey: string) => Promise<{ error: string | null }>
   signOut: () => Promise<void>
   isAdmin: boolean
   isPoster: boolean
@@ -101,6 +102,30 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return { error: null }
   }
 
+  const resetPasskey = async (
+    username: string,
+    currentPasskey: string,
+    newPasskey: string
+  ): Promise<{ error: string | null }> => {
+    if (newPasskey.length < 4) {
+      return { error: 'New passkey must be at least 4 characters.' }
+    }
+
+    const { data, error } = await supabase.rpc('reset_passkey', {
+      p_username: username.toLowerCase().trim(),
+      p_current_passkey: currentPasskey,
+      p_new_passkey: newPasskey,
+    })
+
+    if (error) {
+      return { error: error.message }
+    }
+    if (!data) {
+      return { error: 'Username or current passkey is incorrect.' }
+    }
+    return { error: null }
+  }
+
   const signOut = async () => {
     setProfile(null)
     localStorage.removeItem('leggigram_session')
@@ -113,6 +138,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         loading,
         signIn,
         signUp,
+        resetPasskey,
         signOut,
         isAdmin: profile?.role === 'admin',
         isPoster: profile?.role === 'poster' || profile?.role === 'admin',
