@@ -7,6 +7,7 @@ import { cn } from '@/lib/utils'
 import type { PostSection, TrendingPost, TrendzItem } from '@/lib/database.types'
 import { formatDistanceToNow } from 'date-fns'
 import AddTrendzModal from '@/components/AddTrendzModal'
+import AutoTrends from '@/components/AutoTrends'
 
 const WINDOWS: { key: string; label: string; hours: number }[] = [
   { key: 'now', label: 'Now', hours: 6 },
@@ -233,10 +234,13 @@ export default function TrendzPage() {
         </div>
       )}
 
-      {/* Layer 2: curated external trends */}
+      {/* Layer 2: auto-pulled Ghana trends */}
+      <AutoTrends />
+
+      {/* Layer 3: curated external trends */}
       <div className="flex items-center gap-2 mb-3">
         <TrendingUp className="w-4 h-4 text-brand-500" />
-        <h2 className="text-sm font-bold text-gray-700 uppercase tracking-wide">From the internet</h2>
+        <h2 className="text-sm font-bold text-gray-700 uppercase tracking-wide">Hand-picked by posters</h2>
       </div>
 
       {itemsLoading ? (
