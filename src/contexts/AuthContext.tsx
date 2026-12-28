@@ -27,12 +27,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const refreshUnread = useCallback(async () => {
     if (!profileRef.current) return
-    const { count } = await supabase
+    // Count distinct senders (conversations), not individual messages
+    const { data } = await supabase
       .from('messages')
-      .select('*', { count: 'exact', head: true })
+      .select('sender_id')
       .eq('recipient_id', profileRef.current.id)
       .is('read_at', null)
-    setUnreadTotal(count ?? 0)
+    const distinctSenders = new Set((data ?? []).map((r: { sender_id: string }) => r.sender_id))
+    setUnreadTotal(distinctSenders.size)
   }, [])
 
   useEffect(() => {
@@ -49,12 +51,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setLoading(false)
   }, [])
 
-  // Poll for unread messages every 10 seconds
+  // Poll for unread messages every 10 seconds, but only once profile is loaded
   useEffect(() => {
+    if (!profile) return
     refreshUnread()
     const id = setInterval(refreshUnread, 10_000)
     return () => clearInterval(id)
-  }, [refreshUnread])
+  }, [profile, refreshUnread])
 
   const signIn = async (username: string, passkey: string): Promise<{ error: string | null }> => {
     const { data, error } = await supabase

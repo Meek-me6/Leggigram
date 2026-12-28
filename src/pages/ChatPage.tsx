@@ -86,9 +86,9 @@ export default function ChatPage() {
       const partnerId = m.sender_id === me.id ? m.recipient_id : m.sender_id
       if (!lastByPartner.has(partnerId)) lastByPartner.set(partnerId, m)
 
-      // Count unread: messages sent TO me by this partner that haven't been read
-      if (m.sender_id === partnerId && m.recipient_id === me.id && !m.read_at) {
-        unreadByPartner.set(partnerId, (unreadByPartner.get(partnerId) ?? 0) + 1)
+      // Only count messages sent TO me by this partner that I haven't read yet
+      if (m.recipient_id === me.id && m.sender_id !== me.id && !m.read_at) {
+        unreadByPartner.set(m.sender_id, (unreadByPartner.get(m.sender_id) ?? 0) + 1)
       }
     }
 
