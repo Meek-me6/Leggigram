@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { X, ImagePlus, Loader2 } from 'lucide-react'
 import { supabase } from '@/lib/supabase'
 import { useAuth } from '@/contexts/AuthContext'
-import { cn } from '@/lib/utils'
+import { cn, compressImage, IMAGE_MAX_MB } from '@/lib/utils'
 import type { PostSection } from '@/lib/database.types'
 
 interface Props {
@@ -24,14 +24,34 @@ export default function CreatePostModal({ onClose, defaultSection = 'campus_gist
   const [content, setContent] = useState('')
   const [imageFile, setImageFile] = useState<File | null>(null)
   const [imagePreview, setImagePreview] = useState<string | null>(null)
+  const [imageInfo, setImageInfo] = useState<string | null>(null)
+  const [compressing, setCompressing] = useState(false)
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
-  const handleImage = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleImage = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0]
     if (!file) return
-    setImageFile(file)
-    setImagePreview(URL.createObjectURL(file))
+
+    setError(null)
+    setCompressing(true)
+
+    try {
+      const compressed = await compressImage(file)
+      const originalMb = (file.size / 1024 / 1024).toFixed(1)
+      const compressedMb = (compressed.size / 1024 / 1024).toFixed(1)
+      setImageFile(compressed)
+      setImagePreview(URL.createObjectURL(compressed))
+      setImageInfo(
+        originalMb === compressedMb
+          ? `${compressedMb} MB`
+          : `${compressedMb} MB (down from ${originalMb} MB)`
+      )
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not process image.')
+    } finally {
+      setCompressing(false)
+    }
   }
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -153,24 +173,35 @@ export default function CreatePostModal({ onClose, defaultSection = 'campus_gist
             {/* Image upload */}
             <div>
               <label className="block text-xs font-semibold text-gray-500 uppercase tracking-wide mb-1.5">
-                Image (optional)
+                Image (optional) <span className="normal-case font-normal text-gray-400">— max {IMAGE_MAX_MB} MB</span>
               </label>
               {imagePreview ? (
                 <div className="relative rounded-2xl overflow-hidden">
                   <img src={imagePreview} alt="preview" className="w-full h-40 object-cover" />
                   <button
                     type="button"
-                    onClick={() => { setImageFile(null); setImagePreview(null) }}
+                    onClick={() => { setImageFile(null); setImagePreview(null); setImageInfo(null) }}
                     className="absolute top-2 right-2 w-7 h-7 bg-white/90 rounded-full flex items-center justify-center text-gray-500 hover:text-brand-500 shadow"
                   >
                     <X className="w-3.5 h-3.5" />
                   </button>
+                  {imageInfo && (
+                    <span className="absolute bottom-2 left-2 bg-black/50 text-white text-xs px-2 py-0.5 rounded-full">
+                      {imageInfo}
+                    </span>
+                  )}
                 </div>
               ) : (
-                <label className="flex items-center justify-center gap-2 w-full h-24 rounded-2xl border-2 border-dashed border-brand-200 bg-brand-50/50 cursor-pointer hover:bg-brand-50 transition text-sm text-brand-400 font-medium">
-                  <ImagePlus className="w-5 h-5" />
-                  Upload an image
-                  <input type="file" accept="image/*" onChange={handleImage} className="hidden" />
+                <label className={cn(
+                  'flex items-center justify-center gap-2 w-full h-24 rounded-2xl border-2 border-dashed border-brand-200 bg-brand-50/50 text-sm text-brand-400 font-medium transition',
+                  compressing ? 'opacity-60 cursor-not-allowed' : 'cursor-pointer hover:bg-brand-50'
+                )}>
+                  {compressing ? (
+                    <><Loader2 className="w-5 h-5 animate-spin" /> Compressing…</>
+                  ) : (
+                    <><ImagePlus className="w-5 h-5" /> Upload an image</>
+                  )}
+                  <input type="file" accept="image/*" onChange={handleImage} className="hidden" disabled={compressing} />
                 </label>
               )}
             </div>
@@ -191,7 +222,7 @@ export default function CreatePostModal({ onClose, defaultSection = 'campus_gist
             </button>
             <button
               type="submit"
-              disabled={!content.trim() || submitting}
+              disabled={!content.trim() || submitting || compressing}
               className="flex-1 py-3 rounded-2xl bg-gradient-to-r from-brand-500 to-accent-500 text-white font-semibold text-sm shadow-md hover:shadow-lg transition disabled:opacity-50 flex items-center justify-center gap-2"
             >
               {submitting ? (
