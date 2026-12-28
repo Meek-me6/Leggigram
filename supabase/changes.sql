@@ -23,6 +23,8 @@ create index if not exists messages_recipient_idx on messages (recipient_id, cre
 create index if not exists messages_pair_idx on messages (sender_id, recipient_id, created_at desc);
 
 alter table messages enable row level security;
+drop policy if exists "messages_select" on messages;
+drop policy if exists "messages_insert" on messages;
 create policy "messages_select" on messages for select using (true);
 create policy "messages_insert" on messages for insert with check (true);
 
