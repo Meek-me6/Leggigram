@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { NavLink, Outlet, useNavigate } from 'react-router-dom'
+import { NavLink, Outlet, useNavigate, useLocation } from 'react-router-dom'
 import { useAuth } from '@/contexts/AuthContext'
 import { cn } from '@/lib/utils'
 import {
@@ -28,6 +28,8 @@ const navItems = [
 export default function AppLayout() {
   const { profile, signOut, isPoster, isAdmin, unreadTotal } = useAuth()
   const navigate = useNavigate()
+  const location = useLocation()
+  const isChat = location.pathname.startsWith('/chat')
   const [sidebarOpen, setSidebarOpen] = useState(false)
   const [createPostOpen, setCreatePostOpen] = useState(false)
 
@@ -184,7 +186,7 @@ export default function AppLayout() {
           )}
         </header>
 
-        <main className="flex-1 overflow-y-auto">
+        <main className={cn('flex-1', isChat ? 'overflow-hidden flex flex-col' : 'overflow-y-auto')}>
           <Outlet />
         </main>
       </div>

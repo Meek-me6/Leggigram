@@ -218,7 +218,7 @@ export default function ChatPage() {
   const name = (p: Profile) => p.display_name ?? p.username
 
   return (
-    <div className="absolute inset-0 flex overflow-hidden">
+    <div className="flex h-full overflow-hidden">
 
       {/* ── LEFT PANEL: conversation list ── */}
       <div className={cn(
