@@ -161,10 +161,9 @@ export default function ChatPage() {
       .eq('recipient_id', me.id)
       .is('read_at', null)
 
-    // Update nav badge
-    refreshUnread()
-    // Refresh conversation list so unread count clears
-    fetchConversations()
+    // Update nav badge and conversation list AFTER the read_at update completes
+    await refreshUnread()
+    await fetchConversations()
   }, [me, activePartner, refreshUnread, fetchConversations])
 
   useEffect(() => {

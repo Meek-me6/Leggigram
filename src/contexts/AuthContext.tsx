@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useState, useCallback, type ReactNode } from 'react'
+import { createContext, useContext, useEffect, useRef, useState, useCallback, type ReactNode } from 'react'
 import { supabase } from '@/lib/supabase'
 import type { Profile } from '@/lib/database.types'
 
@@ -22,20 +22,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [loading, setLoading] = useState(true)
   const [unreadTotal, setUnreadTotal] = useState(0)
 
+  const profileRef = useRef<Profile | null>(null)
+  profileRef.current = profile
+
   const refreshUnread = useCallback(async () => {
-    const stored = localStorage.getItem('leggigram_session')
-    if (!stored) return
-    try {
-      const p = JSON.parse(stored) as Profile
-      const { count } = await supabase
-        .from('messages')
-        .select('*', { count: 'exact', head: true })
-        .eq('recipient_id', p.id)
-        .is('read_at', null)
-      setUnreadTotal(count ?? 0)
-    } catch {
-      // silently ignore
-    }
+    if (!profileRef.current) return
+    const { count } = await supabase
+      .from('messages')
+      .select('*', { count: 'exact', head: true })
+      .eq('recipient_id', profileRef.current.id)
+      .is('read_at', null)
+    setUnreadTotal(count ?? 0)
   }, [])
 
   useEffect(() => {
