@@ -348,6 +348,26 @@ as $$
 $$;
 
 -- ----------------------------------------------------------------
+-- Shared trends cache used by the `trends` edge function
+-- (see supabase/functions/trends/index.ts)
+-- ----------------------------------------------------------------
+
+create table if not exists public.trends_cache (
+  key        text primary key,
+  payload    jsonb not null,
+  fetched_at timestamptz not null default now()
+);
+
+alter table public.trends_cache enable row level security;
+
+drop policy if exists "trends cache is readable" on public.trends_cache;
+create policy "trends cache is readable"
+  on public.trends_cache
+  for select
+  using (true);
+-- Writes only via the edge function's service-role key.
+
+-- ----------------------------------------------------------------
 -- ROW LEVEL SECURITY
 -- ----------------------------------------------------------------
 

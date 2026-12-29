@@ -37,7 +37,14 @@ A social media platform built for the girls of a Ghanaian high school. Post gist
 2. Open **SQL Editor → New Query**.
 3. Paste the contents of `supabase/schema.sql` and run it.
 4. Go to **Storage → New Bucket**, create a bucket named `post-images` and set it to **Public**.
-5. Copy your project URL and anon key from **Settings → API**.
+5. Run `supabase/trendz.sql` and `supabase/trends-cache.sql` in the SQL Editor as well (Trendz page leaderboard + shared trends cache).
+6. Deploy the `trends` edge function that builds the Ghana trendz band:
+   ```bash
+   supabase functions deploy trends
+   supabase secrets set GNEWS_API_KEY=your-gnews-key YOUTUBE_API_KEY=your-youtube-key
+   ```
+   Keys live server-side in the function, not in the browser bundle. YouTube trending needs a free Google Cloud API key (YouTube Data API v3); without it the band still shows GNews + Google Trends.
+7. Copy your project URL and anon key from **Settings → API**.
 
 ### 2. Configure environment variables
 
@@ -88,6 +95,7 @@ src/
 │   ├── CommentDrawer.tsx     # Slide-up comment sheet
 │   ├── CreatePostModal.tsx   # Post creation form (poster/admin only)
 │   ├── AddTrendzModal.tsx    # Add curated trend links
+│   ├── AutoTrends.tsx       # Ghana trends band (edge-function backed)
 │   └── ProtectedRoute.tsx   # Auth guard
 ├── contexts/
 │   └── AuthContext.tsx       # Session, sign in/up/out
@@ -106,7 +114,11 @@ src/
 │   └── AdminPage.tsx
 └── App.tsx                   # Router
 supabase/
-└── schema.sql                # Full DB schema + RLS + RPCs
+├── schema.sql                # Full DB schema + RLS + RPCs
+├── trendz.sql                # Trendz backend (trending_posts RPC)
+├── trends-cache.sql          # Shared cache table for the trends edge function
+└── functions/
+    └── trends/index.ts       # GNews + Google Trends + YouTube GH aggregator
 ```
 
 ---
