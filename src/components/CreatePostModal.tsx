@@ -13,7 +13,6 @@ interface Props {
 const SECTIONS: { value: PostSection; label: string; emoji: string }[] = [
   { value: 'campus_gist', label: 'Campus Gist', emoji: '💬' },
   { value: 'scoop', label: 'Scoop', emoji: '✍️' },
-  { value: 'trendz', label: 'Trendz', emoji: '🔥' },
   { value: 'news', label: 'News', emoji: '📰' },
 ]
 

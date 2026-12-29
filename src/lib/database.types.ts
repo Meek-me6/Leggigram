@@ -1,5 +1,5 @@
 export type UserRole = 'viewer' | 'poster' | 'admin'
-export type PostSection = 'campus_gist' | 'scoop' | 'trendz' | 'news'
+export type PostSection = 'campus_gist' | 'scoop' | 'news'
 export type ReactionType = '❤️' | '😂' | '😮' | '😢' | '🔥' | '👏'
 
 export interface Profile {

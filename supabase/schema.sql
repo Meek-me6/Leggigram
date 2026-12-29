@@ -10,7 +10,7 @@ create extension if not exists pgcrypto;
 -- ENUMS
 -- ----------------------------------------------------------------
 create type user_role as enum ('viewer', 'poster', 'admin');
-create type post_section as enum ('campus_gist', 'scoop', 'trendz', 'news');
+create type post_section as enum ('campus_gist', 'scoop', 'news');
 create type reaction_type as enum ('❤️', '😂', '😮', '😢', '🔥', '👏');
 
 -- ----------------------------------------------------------------

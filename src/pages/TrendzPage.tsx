@@ -18,7 +18,6 @@ const WINDOWS: { key: string; label: string; hours: number }[] = [
 const SECTION_META: Record<PostSection, { label: string; emoji: string; to: string }> = {
   campus_gist: { label: 'Campus Gist', emoji: '💬', to: '/campus-gist' },
   scoop: { label: 'Scoop', emoji: '✍️', to: '/scoop' },
-  trendz: { label: 'Trendz', emoji: '🔥', to: '/trendz' },
   news: { label: 'News', emoji: '📰', to: '/news' },
 }
 
@@ -187,7 +186,7 @@ export default function TrendzPage() {
       ) : (
         <div className="space-y-2.5 mb-8">
           {rows.map((row, i) => {
-            const meta = SECTION_META[row.section] ?? SECTION_META.trendz
+            const meta = SECTION_META[row.section] ?? SECTION_META.campus_gist
             return (
               <div
                 key={row.id}
