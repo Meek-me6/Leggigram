@@ -34,10 +34,11 @@ create index if not exists sessions_user_idx on sessions (user_id);
 alter table sessions enable row level security;
 
 -- ----------------------------------------------------------------
--- RPC: session_user — resolve the caller from a token.
+-- RPC: leggi_session_user — resolve the caller from a token.
 -- Internal helper used by the chat RPCs below.
+-- (Not named session_user: that is a reserved PostgreSQL keyword.)
 -- ----------------------------------------------------------------
-create or replace function session_user(p_session uuid)
+create or replace function leggi_session_user(p_session uuid)
 returns uuid
 language sql
 stable
@@ -115,7 +116,7 @@ declare
   v_sender uuid;
   v_row    messages;
 begin
-  v_sender := session_user(p_session);
+  v_sender := leggi_session_user(p_session);
   if v_sender is null then
     raise exception 'Session expired — please sign in again.';
   end if;
@@ -157,7 +158,7 @@ declare
   v_sender uuid;
   v_row    messages;
 begin
-  v_sender := session_user(p_session);
+  v_sender := leggi_session_user(p_session);
   if v_sender is null then
     raise exception 'Session expired — please sign in again.';
   end if;
@@ -199,7 +200,7 @@ as $$
 declare
   v_sender uuid;
 begin
-  v_sender := session_user(p_session);
+  v_sender := leggi_session_user(p_session);
   if v_sender is null then
     raise exception 'Session expired — please sign in again.';
   end if;
@@ -228,7 +229,7 @@ declare
   v_me    uuid;
   v_count integer;
 begin
-  v_me := session_user(p_session);
+  v_me := leggi_session_user(p_session);
   if v_me is null then
     raise exception 'Session expired — please sign in again.';
   end if;
