@@ -30,6 +30,22 @@ create table profiles (
 create unique index profiles_username_idx on profiles (lower(username));
 
 -- ----------------------------------------------------------------
+-- SESSIONS  (server-side login tokens — see sign_in() RPC below)
+-- RLS is enabled with no policies: anon clients cannot read or
+-- forge session rows.
+-- ----------------------------------------------------------------
+create table sessions (
+  token      uuid primary key default gen_random_uuid(),
+  user_id    uuid not null references profiles(id) on delete cascade,
+  created_at timestamptz not null default now(),
+  expires_at timestamptz not null default now() + interval '7 days'
+);
+
+create index sessions_user_idx on sessions (user_id);
+
+alter table sessions enable row level security;
+
+-- ----------------------------------------------------------------
 -- POSTS
 -- ----------------------------------------------------------------
 create table posts (
@@ -182,6 +198,212 @@ begin
   end if;
 
   return stored_hash = crypt(p_passkey, stored_hash);
+end;
+$$;
+
+-- ----------------------------------------------------------------
+-- RPC: session_user — resolve the caller from a session token.
+-- ----------------------------------------------------------------
+create or replace function session_user(p_session uuid)
+returns uuid
+language sql
+stable
+security definer
+as $$
+  select user_id from sessions
+  where token = p_session and expires_at > now();
+$$;
+
+-- ----------------------------------------------------------------
+-- RPC: sign_in — verify the passkey and mint a session token.
+-- ----------------------------------------------------------------
+create or replace function sign_in(
+  p_username text,
+  p_passkey  text
+)
+returns uuid
+language plpgsql
+security definer
+as $$
+declare
+  v_id   uuid;
+  v_hash text;
+  v_token uuid;
+begin
+  select id, passkey_hash into v_id, v_hash
+  from profiles
+  where username = lower(trim(p_username));
+
+  if v_id is null or v_hash is null then
+    return null;
+  end if;
+
+  if v_hash <> crypt(p_passkey, v_hash) then
+    return null;
+  end if;
+
+  delete from sessions where user_id = v_id and expires_at <= now();
+
+  insert into sessions (user_id) values (v_id)
+  returning token into v_token;
+
+  return v_token;
+end;
+$$;
+
+-- ----------------------------------------------------------------
+-- RPC: sign_out — invalidate one session token.
+-- ----------------------------------------------------------------
+create or replace function sign_out(p_session uuid)
+returns void
+language sql
+security definer
+as $$
+  delete from sessions where token = p_session;
+$$;
+
+-- ----------------------------------------------------------------
+-- RPC: send_message — insert a chat message as the verified
+-- caller. Also used for forwards (client sends the forwarded
+-- text). Returns the new row.
+-- ----------------------------------------------------------------
+create or replace function send_message(
+  p_session     uuid,
+  p_recipient_id uuid,
+  p_content     text
+)
+returns messages
+language plpgsql
+security definer
+as $$
+declare
+  v_sender uuid;
+  v_row    messages;
+begin
+  v_sender := session_user(p_session);
+  if v_sender is null then
+    raise exception 'Session expired — please sign in again.';
+  end if;
+
+  if p_recipient_id is null or v_sender = p_recipient_id then
+    raise exception 'Invalid recipient.';
+  end if;
+
+  if not exists (select 1 from profiles where id = p_recipient_id) then
+    raise exception 'Recipient not found.';
+  end if;
+
+  if p_content is null or length(trim(p_content)) = 0 then
+    raise exception 'Message cannot be empty.';
+  end if;
+
+  insert into messages (sender_id, recipient_id, content)
+  values (v_sender, p_recipient_id, trim(p_content))
+  returning * into v_row;
+
+  return v_row;
+end;
+$$;
+
+-- ----------------------------------------------------------------
+-- RPC: edit_message — sender-only, enforced 15-minute window.
+-- ----------------------------------------------------------------
+create or replace function edit_message(
+  p_session    uuid,
+  p_message_id uuid,
+  p_content    text
+)
+returns messages
+language plpgsql
+security definer
+as $$
+declare
+  v_sender uuid;
+  v_row    messages;
+begin
+  v_sender := session_user(p_session);
+  if v_sender is null then
+    raise exception 'Session expired — please sign in again.';
+  end if;
+
+  select * into v_row from messages where id = p_message_id;
+
+  if v_row.id is null or v_row.sender_id <> v_sender then
+    raise exception 'You can only edit your own messages.';
+  end if;
+
+  if now() - v_row.created_at > interval '15 minutes' then
+    raise exception 'The 15-minute edit window has passed.';
+  end if;
+
+  if p_content is null or length(trim(p_content)) = 0 then
+    raise exception 'Message cannot be empty.';
+  end if;
+
+  update messages
+  set content = trim(p_content), edited_at = now()
+  where id = p_message_id
+  returning * into v_row;
+
+  return v_row;
+end;
+$$;
+
+-- ----------------------------------------------------------------
+-- RPC: delete_message — sender-only hard delete.
+-- ----------------------------------------------------------------
+create or replace function delete_message(
+  p_session    uuid,
+  p_message_id uuid
+)
+returns boolean
+language plpgsql
+security definer
+as $$
+declare
+  v_sender uuid;
+begin
+  v_sender := session_user(p_session);
+  if v_sender is null then
+    raise exception 'Session expired — please sign in again.';
+  end if;
+
+  delete from messages
+  where id = p_message_id and sender_id = v_sender;
+
+  return found;
+end;
+$$;
+
+-- ----------------------------------------------------------------
+-- RPC: mark_thread_read — read receipts for the verified
+-- recipient only.
+-- ----------------------------------------------------------------
+create or replace function mark_thread_read(
+  p_session   uuid,
+  p_partner_id uuid
+)
+returns integer
+language plpgsql
+security definer
+as $$
+declare
+  v_me    uuid;
+  v_count integer;
+begin
+  v_me := session_user(p_session);
+  if v_me is null then
+    raise exception 'Session expired — please sign in again.';
+  end if;
+
+  update messages
+  set read_at = now()
+  where recipient_id = v_me
+    and sender_id = p_partner_id
+    and read_at is null;
+
+  get diagnostics v_count = row_count;
+  return v_count;
 end;
 $$;
 
@@ -388,14 +610,12 @@ create policy "reactions_insert" on reactions for insert with check (true);
 create policy "reactions_delete" on reactions for delete using (true);
 create policy "reactions_upsert" on reactions for update using (true);
 
--- messages: readable by all, insertable by any signed-in app user,
--- updatable for read receipts and time-boxed edits, deletable for
--- both-sided message removal.
+-- messages: readable by the anon-key client (needed for threads,
+-- unread counts and notifications). ALL writes go through the
+-- session-verified RPCs below — the old blanket insert/update/
+-- delete policies let any anon client forge or remove messages.
 alter table messages enable row level security;
 create policy "messages_select" on messages for select using (true);
-create policy "messages_insert" on messages for insert with check (true);
-create policy "messages_update" on messages for update using (true) with check (true);
-create policy "messages_delete" on messages for delete using (true);
 
 -- trendz_items: readable by all, insertable by posters/admins
 alter table trendz_items enable row level security;

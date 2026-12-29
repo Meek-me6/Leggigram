@@ -48,7 +48,7 @@ function pairChannelName(a: string, b: string) {
 }
 
 export default function ChatPage() {
-  const { profile, refreshUnread } = useAuth()
+  const { profile, sessionToken, refreshUnread } = useAuth()
   const [searchParams, setSearchParams] = useSearchParams()
   const [conversations, setConversations] = useState<Conversation[]>([])
   const [activePartner, setActivePartner] = useState<Profile | null>(null)
@@ -187,16 +187,17 @@ export default function ChatPage() {
     setThread(merged)
     if (showSpinner) setLoadingThread(false)
 
-    // Mark as read — this is what clears the badge
-    await supabase.from('messages')
-      .update({ read_at: new Date().toISOString() })
-      .eq('sender_id', partner.id)
-      .eq('recipient_id', me.id)
-      .is('read_at', null)
+    // Mark as read — server verifies we are the actual recipient
+    if (sessionToken) {
+      await supabase.rpc('mark_thread_read', {
+        p_session: sessionToken,
+        p_partner_id: partner.id,
+      })
+    }
 
     // Refresh counts only after the update is committed
     await Promise.all([refreshUnread(), fetchConversations()])
-  }, [me, refreshUnread, fetchConversations])
+  }, [me, sessionToken, refreshUnread, fetchConversations])
 
   // Initial load
   useEffect(() => {
@@ -326,9 +327,13 @@ export default function ChatPage() {
 
   const handleDelete = async (m: Message) => {
     setMenuForId(null)
-    const { error } = await supabase.from('messages').delete().eq('id', m.id)
-    if (error) {
-      setSendError(error.message)
+    if (!sessionToken) { setSendError('Session expired — please sign in again.'); return }
+    const { data, error } = await supabase.rpc('delete_message', {
+      p_session: sessionToken,
+      p_message_id: m.id,
+    })
+    if (error || !data) {
+      setSendError(error?.message ?? 'Could not delete that message.')
       return
     }
     setThread((prev) => prev.filter((t) => t.id !== m.id))
@@ -360,15 +365,15 @@ export default function ChatPage() {
         setSendError('The 15-minute edit window for that message has passed.')
         return
       }
+      if (!sessionToken) { setSendError('Session expired — please sign in again.'); return }
       setSending(true)
-      const { data, error } = await supabase
-        .from('messages')
-        .update({ content: text.trim(), edited_at: new Date().toISOString() })
-        .eq('id', editingId)
-        .select()
-        .single()
+      const { data, error } = await supabase.rpc('edit_message', {
+        p_session: sessionToken,
+        p_message_id: editingId,
+        p_content: text.trim(),
+      })
       setSending(false)
-      if (error) { setSendError(error.message); return }
+      if (error || !data) { setSendError(error?.message ?? 'Edit failed.'); return }
       setThread((prev) => prev.map((m) => (m.id === editingId ? (data as Message) : m)))
       fetchConversations()
       cancelEdit()
@@ -376,11 +381,13 @@ export default function ChatPage() {
     }
 
     // ---- Normal send ----
+    if (!sessionToken) { setSendError('Session expired — please sign in again.'); return }
     setSending(true)
-    const { data, error } = await supabase
-      .from('messages')
-      .insert({ sender_id: me.id, recipient_id: activePartner.id, content: text.trim() })
-      .select().single()
+    const { data, error } = await supabase.rpc('send_message', {
+      p_session: sessionToken,
+      p_recipient_id: activePartner.id,
+      p_content: text.trim(),
+    })
 
     if (!error && data) {
       nearBottomRef.current = true // your own message should always snap into view
@@ -413,11 +420,13 @@ export default function ChatPage() {
 
   const handleForwardSend = async () => {
     if (!me || !forwardMsg || !forwardTarget || forwarding) return
+    if (!sessionToken) { setForwardError('Session expired — please sign in again.'); return }
     setForwarding(true)
-    const { data, error } = await supabase
-      .from('messages')
-      .insert({ sender_id: me.id, recipient_id: forwardTarget.id, content: forwardMsg.content })
-      .select().single()
+    const { data, error } = await supabase.rpc('send_message', {
+      p_session: sessionToken,
+      p_recipient_id: forwardTarget.id,
+      p_content: forwardMsg.content,
+    })
     setForwarding(false)
     if (error) { setForwardError(error.message); return }
     if (activePartner?.id === forwardTarget.id && data) {

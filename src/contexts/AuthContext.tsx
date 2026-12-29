@@ -4,6 +4,8 @@ import type { Profile } from '@/lib/database.types'
 
 interface AuthContextValue {
   profile: Profile | null
+  /** Server-issued session token; required for chat RPC writes. */
+  sessionToken: string | null
   loading: boolean
   signIn: (username: string, passkey: string) => Promise<{ error: string | null }>
   signUp: (username: string, passkey: string, displayName?: string) => Promise<{ error: string | null }>
@@ -19,6 +21,7 @@ const AuthContext = createContext<AuthContextValue | null>(null)
 
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [profile, setProfile] = useState<Profile | null>(null)
+  const [sessionToken, setSessionToken] = useState<string | null>(null)
   const [loading, setLoading] = useState(true)
   const [unreadTotal, setUnreadTotal] = useState(0)
 
@@ -38,12 +41,19 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [])
 
   useEffect(() => {
-    // Check for persisted session
+    // Check for persisted session (profile + server token).
+    // Sessions stored before tokens existed are signed out — the
+    // server now requires a token for message writes.
     const stored = localStorage.getItem('leggigram_session')
     if (stored) {
       try {
-        const parsed = JSON.parse(stored) as Profile
-        setProfile(parsed)
+        const parsed = JSON.parse(stored) as { profile: Profile; token: string | null }
+        if (parsed.profile && parsed.token) {
+          setProfile(parsed.profile)
+          setSessionToken(parsed.token)
+        } else {
+          localStorage.removeItem('leggigram_session')
+        }
       } catch {
         localStorage.removeItem('leggigram_session')
       }
@@ -60,27 +70,33 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [profile, refreshUnread])
 
   const signIn = async (username: string, passkey: string): Promise<{ error: string | null }> => {
+    const clean = username.toLowerCase().trim()
+
     const { data, error } = await supabase
       .from('profiles')
       .select('*')
-      .eq('username', username.toLowerCase().trim())
+      .eq('username', clean)
       .single()
 
     if (error || !data) {
       return { error: 'Username not found.' }
     }
 
-    // Verify passkey (stored as hashed in DB via RPC, but here we compare directly for MVP)
-    // In production this should use a proper auth mechanism
-    const { data: verified, error: verifyError } = await supabase
-      .rpc('verify_passkey', { p_user_id: data.id, p_passkey: passkey })
+    // Verify the passkey server-side and mint a session token.
+    // The token is the only accepted proof of identity for
+    // message writes (send/edit/delete/read receipts).
+    const { data: token, error: signInError } = await supabase.rpc('sign_in', {
+      p_username: clean,
+      p_passkey: passkey,
+    })
 
-    if (verifyError || !verified) {
+    if (signInError || !token) {
       return { error: 'Incorrect passkey.' }
     }
 
     setProfile(data)
-    localStorage.setItem('leggigram_session', JSON.stringify(data))
+    setSessionToken(token as string)
+    localStorage.setItem('leggigram_session', JSON.stringify({ profile: data, token }))
     return { error: null }
   }
 
@@ -123,8 +139,20 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       created_at: new Date().toISOString(),
     }
 
+    // Sign the brand-new account in so chat writes work immediately
+    const { data: token, error: signInError } = await supabase.rpc('sign_in', {
+      p_username: clean,
+      p_passkey: passkey,
+    })
+
+    if (signInError || !token) {
+      // Account was created, but the session could not be minted
+      return { error: 'Account created — please sign in to continue.' }
+    }
+
     setProfile(newProfile)
-    localStorage.setItem('leggigram_session', JSON.stringify(newProfile))
+    setSessionToken(token as string)
+    localStorage.setItem('leggigram_session', JSON.stringify({ profile: newProfile, token }))
     return { error: null }
   }
 
@@ -153,7 +181,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }
 
   const signOut = async () => {
+    // Invalidate the server-side token best-effort
+    if (sessionToken) {
+      void supabase.rpc('sign_out', { p_session: sessionToken }).then(
+        () => undefined,
+        () => undefined
+      )
+    }
     setProfile(null)
+    setSessionToken(null)
     localStorage.removeItem('leggigram_session')
   }
 
@@ -161,6 +197,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     <AuthContext.Provider
       value={{
         profile,
+        sessionToken,
         loading,
         signIn,
         signUp,
