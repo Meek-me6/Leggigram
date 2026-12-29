@@ -108,6 +108,7 @@ create table messages (
   recipient_id uuid not null references profiles(id) on delete cascade,
   content      text not null,
   read_at      timestamptz,
+  edited_at    timestamptz,
   created_at   timestamptz not null default now(),
   constraint messages_no_self_chat check (sender_id <> recipient_id)
 );
@@ -387,11 +388,14 @@ create policy "reactions_insert" on reactions for insert with check (true);
 create policy "reactions_delete" on reactions for delete using (true);
 create policy "reactions_upsert" on reactions for update using (true);
 
--- messages: readable by all, insertable by any signed-in app user, updatable for read receipts
+-- messages: readable by all, insertable by any signed-in app user,
+-- updatable for read receipts and time-boxed edits, deletable for
+-- both-sided message removal.
 alter table messages enable row level security;
 create policy "messages_select" on messages for select using (true);
 create policy "messages_insert" on messages for insert with check (true);
 create policy "messages_update" on messages for update using (true) with check (true);
+create policy "messages_delete" on messages for delete using (true);
 
 -- trendz_items: readable by all, insertable by posters/admins
 alter table trendz_items enable row level security;

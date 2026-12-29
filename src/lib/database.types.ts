@@ -64,6 +64,7 @@ export interface Message {
   recipient_id: string
   content: string
   read_at: string | null
+  edited_at: string | null
   created_at: string
 }
 
@@ -129,8 +130,8 @@ export interface Database {
       }
       messages: {
         Row: Message
-        Insert: Omit<Message, 'id' | 'created_at' | 'read_at'>
-        Update: Partial<Pick<Message, 'read_at'>>
+        Insert: Omit<Message, 'id' | 'created_at' | 'read_at' | 'edited_at'>
+        Update: Partial<Pick<Message, 'read_at' | 'content' | 'edited_at'>>
       }
     }
     Views: Record<string, never>

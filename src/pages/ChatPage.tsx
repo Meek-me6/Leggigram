@@ -1,7 +1,19 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { formatDistanceToNow } from 'date-fns'
-import { Loader2, Search, Send, MessagesSquare } from 'lucide-react'
+import type { RealtimeChannel } from '@supabase/supabase-js'
+import {
+  ChevronDown,
+  Copy,
+  Forward,
+  Loader2,
+  MessagesSquare,
+  Pencil,
+  Search,
+  Send,
+  Trash2,
+  X,
+} from 'lucide-react'
 import { supabase } from '@/lib/supabase'
 import { useAuth } from '@/contexts/AuthContext'
 import { cn } from '@/lib/utils'
@@ -13,6 +25,12 @@ interface Conversation {
   unread: number
 }
 
+// A message can only be edited this long after it was sent.
+const EDIT_WINDOW_MS = 15 * 60 * 1000
+
+const TYPING_BROADCAST_INTERVAL_MS = 1800
+const TYPING_INDICATOR_TTL_MS = 3000
+
 function requestNotificationPermission() {
   if ('Notification' in window && Notification.permission === 'default') {
     Notification.requestPermission()
@@ -23,6 +41,10 @@ function sendNotification(senderName: string, content: string) {
   if ('Notification' in window && Notification.permission === 'granted') {
     new Notification(`💌 ${senderName}`, { body: content, icon: '/favicon.ico' })
   }
+}
+
+function pairChannelName(a: string, b: string) {
+  return `typing:${[a, b].sort().join('_')}`
 }
 
 export default function ChatPage() {
@@ -38,14 +60,49 @@ export default function ChatPage() {
   const [sending, setSending] = useState(false)
   const [lookupError, setLookupError] = useState<string | null>(null)
   const [sendError, setSendError] = useState<string | null>(null)
+
+  // Message actions
+  const [menuForId, setMenuForId] = useState<string | null>(null)
+  const [copiedId, setCopiedId] = useState<string | null>(null)
+  const [editingId, setEditingId] = useState<string | null>(null)
+  const [forwardMsg, setForwardMsg] = useState<Message | null>(null)
+  const [forwardTarget, setForwardTarget] = useState<Profile | null>(null)
+  const [forwardLookup, setForwardLookup] = useState('')
+  const [forwardError, setForwardError] = useState<string | null>(null)
+  const [forwarding, setForwarding] = useState(false)
+
+  // Typing indicator
+  const [partnerTyping, setPartnerTyping] = useState(false)
+
+  // Edit-window clock: checked during render, so it must come from state
+  const [now, setNow] = useState(() => Date.now())
+
   const bottomRef = useRef<HTMLDivElement>(null)
+  const scrollRef = useRef<HTMLDivElement>(null)
+  const nearBottomRef = useRef(true)
   const notifiedIds = useRef<Set<string>>(new Set())
   const activePartnerRef = useRef<Profile | null>(null)
   activePartnerRef.current = activePartner
+  const typingChannelRef = useRef<RealtimeChannel | null>(null)
+  const typingSentAtRef = useRef(0)
+  const typingTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null)
 
   const me = profile
 
   useEffect(() => { requestNotificationPermission() }, [])
+
+  // Keep the edit-window clock moving so the Edit option expires visibly
+  useEffect(() => {
+    const clock = setInterval(() => setNow(Date.now()), 30_000)
+    return () => clearInterval(clock)
+  }, [])
+
+  // Close any open message menu when switching partners
+  useEffect(() => {
+    setMenuForId(null)
+    setEditingId(null)
+    setText('')
+  }, [activePartner?.id])
 
   // ----------------------------------------------------------------
   // Fetch conversation list
@@ -147,9 +204,12 @@ export default function ChatPage() {
     fetchConversations().finally(() => setLoadingConvos(false))
   }, [me, fetchConversations])
 
-  // Auto-fetch thread when active partner changes
+  // Auto-fetch thread when active partner changes; each new thread starts pinned to the bottom
   useEffect(() => {
-    if (activePartner) fetchThread(activePartner, true)
+    if (activePartner) {
+      nearBottomRef.current = true
+      fetchThread(activePartner, true)
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activePartner?.id])
 
@@ -163,10 +223,63 @@ export default function ChatPage() {
     return () => clearInterval(id)
   }, [me, fetchConversations, fetchThread])
 
-  // Scroll to bottom when thread updates
+  // ----------------------------------------------------------------
+  // Typing indicator — Supabase Realtime broadcast on a per-pair channel
+  // ----------------------------------------------------------------
   useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: 'smooth' })
-  }, [thread])
+    if (!me || !activePartner) return
+
+    const channel = supabase.channel(pairChannelName(me.id, activePartner.id), {
+      config: { broadcast: { self: false } },
+    })
+
+    channel.on('broadcast', { event: 'typing' }, (msg) => {
+      if ((msg.payload as { from?: string } | null)?.from !== activePartner.id) return
+      setPartnerTyping(true)
+      if (typingTimeoutRef.current) clearTimeout(typingTimeoutRef.current)
+      typingTimeoutRef.current = setTimeout(() => setPartnerTyping(false), TYPING_INDICATOR_TTL_MS)
+    })
+
+    channel.subscribe()
+    typingChannelRef.current = channel
+
+    return () => {
+      if (typingTimeoutRef.current) clearTimeout(typingTimeoutRef.current)
+      setPartnerTyping(false)
+      typingSentAtRef.current = 0
+      supabase.removeChannel(channel)
+      typingChannelRef.current = null
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [me?.id, activePartner?.id])
+
+  const broadcastTyping = () => {
+    if (!me) return
+    const now = Date.now()
+    if (now - typingSentAtRef.current < TYPING_BROADCAST_INTERVAL_MS) return
+    typingSentAtRef.current = now
+    typingChannelRef.current?.send({
+      type: 'broadcast',
+      event: 'typing',
+      payload: { from: me.id },
+    })
+  }
+
+  // ----------------------------------------------------------------
+  // Scrolling: jump to bottom ONLY when the user is already there.
+  // If they scrolled up into history, their position is preserved.
+  // ----------------------------------------------------------------
+  const handleThreadScroll = () => {
+    const el = scrollRef.current
+    if (!el) return
+    nearBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 130
+  }
+
+  useEffect(() => {
+    if (nearBottomRef.current) {
+      bottomRef.current?.scrollIntoView({ behavior: 'smooth' })
+    }
+  }, [thread.length, activePartner?.id, loadingThread])
 
   // Deep-link: /chat?u=username
   useEffect(() => {
@@ -193,17 +306,84 @@ export default function ChatPage() {
     setActivePartner(data as Profile)
   }
 
+  // ----------------------------------------------------------------
+  // Message actions
+  // ----------------------------------------------------------------
+  const canEdit = (m: Message) =>
+    !!me && m.sender_id === me.id &&
+    now - new Date(m.created_at).getTime() < EDIT_WINDOW_MS
+
+  const handleCopy = async (m: Message) => {
+    try {
+      await navigator.clipboard.writeText(m.content)
+      setCopiedId(m.id)
+      setTimeout(() => setCopiedId((id) => (id === m.id ? null : id)), 1500)
+    } catch {
+      // Clipboard API unavailable (e.g. insecure context) — silently skip
+    }
+    setMenuForId(null)
+  }
+
+  const handleDelete = async (m: Message) => {
+    setMenuForId(null)
+    const { error } = await supabase.from('messages').delete().eq('id', m.id)
+    if (error) {
+      setSendError(error.message)
+      return
+    }
+    setThread((prev) => prev.filter((t) => t.id !== m.id))
+    fetchConversations()
+  }
+
+  const startEdit = (m: Message) => {
+    setMenuForId(null)
+    setEditingId(m.id)
+    setText(m.content)
+  }
+
+  const cancelEdit = () => {
+    setEditingId(null)
+    setText('')
+    setSendError(null)
+  }
+
   const handleSend = async (e: React.FormEvent) => {
     e.preventDefault()
     if (!me || !activePartner || !text.trim() || sending) return
     setSendError(null)
-    setSending(true)
 
-    const { data, error } = await supabase.from('messages')
+    // ---- Edit mode ----
+    if (editingId) {
+      const target = thread.find((m) => m.id === editingId)
+      if (target && !canEdit(target)) {
+        cancelEdit()
+        setSendError('The 15-minute edit window for that message has passed.')
+        return
+      }
+      setSending(true)
+      const { data, error } = await supabase
+        .from('messages')
+        .update({ content: text.trim(), edited_at: new Date().toISOString() })
+        .eq('id', editingId)
+        .select()
+        .single()
+      setSending(false)
+      if (error) { setSendError(error.message); return }
+      setThread((prev) => prev.map((m) => (m.id === editingId ? (data as Message) : m)))
+      fetchConversations()
+      cancelEdit()
+      return
+    }
+
+    // ---- Normal send ----
+    setSending(true)
+    const { data, error } = await supabase
+      .from('messages')
       .insert({ sender_id: me.id, recipient_id: activePartner.id, content: text.trim() })
       .select().single()
 
     if (!error && data) {
+      nearBottomRef.current = true // your own message should always snap into view
       setThread((prev) => [...prev, data as Message])
       setText('')
       fetchConversations()
@@ -211,6 +391,41 @@ export default function ChatPage() {
       setSendError(error.message)
     }
     setSending(false)
+  }
+
+  const handleForwardLookup = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!forwardLookup.trim()) return
+    setForwardError(null)
+    const clean = forwardLookup.toLowerCase().trim()
+    const { data } = await supabase.from('profiles').select('*').eq('username', clean).single()
+    if (!data) { setForwardError(`No user found: "${clean}".`); return }
+    setForwardTarget(data as Profile)
+    setForwardLookup('')
+  }
+
+  const closeForward = () => {
+    setForwardMsg(null)
+    setForwardTarget(null)
+    setForwardLookup('')
+    setForwardError(null)
+  }
+
+  const handleForwardSend = async () => {
+    if (!me || !forwardMsg || !forwardTarget || forwarding) return
+    setForwarding(true)
+    const { data, error } = await supabase
+      .from('messages')
+      .insert({ sender_id: me.id, recipient_id: forwardTarget.id, content: forwardMsg.content })
+      .select().single()
+    setForwarding(false)
+    if (error) { setForwardError(error.message); return }
+    if (activePartner?.id === forwardTarget.id && data) {
+      nearBottomRef.current = true
+      setThread((prev) => [...prev, data as Message])
+    }
+    fetchConversations()
+    closeForward()
   }
 
   if (!me) return null
@@ -223,7 +438,6 @@ export default function ChatPage() {
       {/* ── LEFT PANEL: conversation list ── */}
       <div className={cn(
         'flex flex-col bg-white border-r border-brand-100',
-        // Mobile: full width when no thread open, hidden when thread open
         activePartner ? 'hidden md:flex md:w-80 lg:w-96' : 'flex w-full md:w-80 lg:w-96'
       )}>
         {/* Header */}
@@ -254,8 +468,7 @@ export default function ChatPage() {
         <div className="flex-1 overflow-y-auto divide-y divide-brand-50">
           {loadingConvos ? (
             <div className="flex items-center justify-center gap-2 py-10 text-brand-400 text-sm">
-              <Loader2 className="w-4 h-4 animate-spin" /> Loading…
-            </div>
+              <Loader2 className="w-4 h-4 animate-spin" /> Loading… </div>
           ) : conversations.length === 0 ? (
             <p className="text-center text-gray-400 text-xs py-10 px-5">
               No chats yet. Search a username above to start one. 💌
@@ -328,12 +541,22 @@ export default function ChatPage() {
               </div>
               <div className="min-w-0">
                 <p className="text-sm font-semibold text-gray-800 truncate">{name(activePartner)}</p>
-                <p className="text-xs text-brand-400">@{activePartner.username}</p>
+                <p className="text-xs text-brand-400">
+                  {partnerTyping ? (
+                    <span className="text-green-500 font-medium">typing…</span>
+                  ) : (
+                    <>@{activePartner.username}</>
+                  )}
+                </p>
               </div>
             </div>
 
             {/* Messages */}
-            <div className="flex-1 overflow-y-auto px-5 py-4 space-y-2 bg-brand-50/30">
+            <div
+              ref={scrollRef}
+              onScroll={handleThreadScroll}
+              className="flex-1 overflow-y-auto px-5 py-4 space-y-2 bg-brand-50/30"
+            >
               {loadingThread ? (
                 <div className="flex items-center justify-center gap-2 py-10 text-brand-400 text-sm">
                   <Loader2 className="w-4 h-4 animate-spin" />
@@ -345,20 +568,51 @@ export default function ChatPage() {
               ) : (
                 thread.map((m) => {
                   const mine = m.sender_id === me.id
+                  const menuOpen = menuForId === m.id
                   return (
-                    <div key={m.id} className={cn('flex', mine ? 'justify-end' : 'justify-start')}>
-                      <div className={cn(
-                        'max-w-[72%] px-4 py-2 rounded-2xl text-sm shadow-sm',
-                        mine
-                          ? 'bg-gradient-to-r from-brand-500 to-accent-500 text-white rounded-br-sm'
-                          : 'bg-white text-gray-700 rounded-bl-sm border border-brand-100'
-                      )}>
-                        <p className="whitespace-pre-wrap break-words">{m.content}</p>
-                        <p className={cn('text-[10px] mt-1', mine ? 'text-white/60 text-right' : 'text-gray-400')}>
-                          {formatDistanceToNow(new Date(m.created_at), { addSuffix: false })} ago
-                          {mine && m.read_at && <span className="ml-1">✓✓</span>}
-                          {mine && !m.read_at && <span className="ml-1">✓</span>}
-                        </p>
+                    <div key={m.id} className={cn('flex items-start gap-1', mine ? 'justify-end' : 'justify-start')}>
+                      {/* Dropdown trigger sits beside the bubble */}
+                      <div className="relative flex items-start gap-1 max-w-[78%]">
+                        {!mine && (
+                          <MessageActions
+                            open={menuOpen}
+                            onToggle={() => setMenuForId(menuOpen ? null : m.id)}
+                            mine={mine}
+                            canEdit={canEdit(m)}
+                            copied={copiedId === m.id}
+                            onCopy={() => handleCopy(m)}
+                            onEdit={() => startEdit(m)}
+                            onForward={() => { setMenuForId(null); setForwardMsg(m) }}
+                            onDelete={() => handleDelete(m)}
+                          />
+                        )}
+                        <div className={cn(
+                          'px-4 py-2 rounded-2xl text-sm shadow-sm',
+                          mine
+                            ? 'bg-gradient-to-r from-brand-500 to-accent-500 text-white rounded-br-sm'
+                            : 'bg-white text-gray-700 rounded-bl-sm border border-brand-100'
+                        )}>
+                          <p className="whitespace-pre-wrap break-words">{m.content}</p>
+                          <p className={cn('text-[10px] mt-1', mine ? 'text-white/60 text-right' : 'text-gray-400')}>
+                            {formatDistanceToNow(new Date(m.created_at), { addSuffix: false })} ago
+                            {m.edited_at && <span className="ml-1 italic">(edited)</span>}
+                            {mine && m.read_at && <span className="ml-1">✓✓</span>}
+                            {mine && !m.read_at && <span className="ml-1">✓</span>}
+                          </p>
+                        </div>
+                        {mine && (
+                          <MessageActions
+                            open={menuOpen}
+                            onToggle={() => setMenuForId(menuOpen ? null : m.id)}
+                            mine={mine}
+                            canEdit={canEdit(m)}
+                            copied={copiedId === m.id}
+                            onCopy={() => handleCopy(m)}
+                            onEdit={() => startEdit(m)}
+                            onForward={() => { setMenuForId(null); setForwardMsg(m) }}
+                            onDelete={() => handleDelete(m)}
+                          />
+                        )}
                       </div>
                     </div>
                   )
@@ -366,6 +620,20 @@ export default function ChatPage() {
               )}
               <div ref={bottomRef} />
             </div>
+
+            {/* Typing indicator above the input */}
+            {partnerTyping && (
+              <div className="px-5 pt-1 bg-white">
+                <span className="inline-flex items-center gap-1 text-[11px] text-gray-400 bg-brand-50 rounded-full px-3 py-1">
+                  <span className="flex gap-0.5">
+                    <span className="w-1 h-1 rounded-full bg-brand-400 animate-bounce" style={{ animationDelay: '0ms' }} />
+                    <span className="w-1 h-1 rounded-full bg-brand-400 animate-bounce" style={{ animationDelay: '150ms' }} />
+                    <span className="w-1 h-1 rounded-full bg-brand-400 animate-bounce" style={{ animationDelay: '300ms' }} />
+                  </span>
+                  {name(activePartner)} is typing…
+                </span>
+              </div>
+            )}
 
             {/* Send bar */}
             {sendError && (
@@ -375,10 +643,27 @@ export default function ChatPage() {
               <input
                 type="text"
                 value={text}
-                onChange={(e) => setText(e.target.value)}
-                placeholder={`Message @${activePartner.username}…`}
-                className="flex-1 px-4 py-2.5 rounded-2xl border border-brand-200 bg-brand-50 text-sm focus:outline-none focus:ring-2 focus:ring-brand-400 focus:border-transparent"
+                onChange={(e) => { setText(e.target.value); broadcastTyping() }}
+                placeholder={
+                  editingId
+                    ? 'Edit your message…'
+                    : `Message @${activePartner.username}…`
+                }
+                className={cn(
+                  'flex-1 px-4 py-2.5 rounded-2xl border text-sm bg-brand-50 focus:outline-none focus:ring-2 focus:ring-brand-400 focus:border-transparent',
+                  editingId ? 'border-accent-300 ring-1 ring-accent-200' : 'border-brand-200'
+                )}
               />
+              {editingId && (
+                <button
+                  type="button"
+                  onClick={cancelEdit}
+                  className="w-10 h-10 rounded-full border border-brand-200 text-gray-400 hover:text-red-500 hover:border-red-200 flex items-center justify-center transition flex-shrink-0"
+                  title="Cancel edit"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              )}
               <button
                 type="submit"
                 disabled={!text.trim() || sending}
@@ -401,6 +686,159 @@ export default function ChatPage() {
           </div>
         )}
       </div>
+
+      {/* ── Forward modal ── */}
+      {forwardMsg && (
+        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center">
+          <div className="absolute inset-0 bg-black/30 backdrop-blur-sm" onClick={closeForward} />
+          <div className="relative w-full sm:max-w-md bg-white rounded-t-3xl sm:rounded-3xl shadow-2xl z-10 flex flex-col max-h-[70vh]">
+            <div className="flex items-center justify-between px-6 py-4 border-b border-brand-100">
+              <div className="min-w-0">
+                <h3 className="font-bold text-gray-800">Forward message</h3>
+                <p className="text-xs text-gray-400 truncate">“{forwardMsg.content.slice(0, 60)}”</p>
+              </div>
+              <button onClick={closeForward} className="text-gray-400 hover:text-brand-500">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="px-6 py-4 overflow-y-auto space-y-4">
+              {/* Pick from existing conversations */}
+              {conversations.length > 0 && (
+                <div>
+                  <p className="text-xs font-semibold text-gray-500 uppercase tracking-wide mb-2">Your chats</p>
+                  <div className="space-y-1">
+                    {conversations.map(({ partner }) => (
+                      <button
+                        key={partner.id}
+                        onClick={() => setForwardTarget(partner)}
+                        className={cn(
+                          'w-full flex items-center gap-3 px-3 py-2 rounded-xl text-left transition',
+                          forwardTarget?.id === partner.id ? 'bg-brand-100' : 'hover:bg-brand-50'
+                        )}
+                      >
+                        <div className="w-8 h-8 rounded-full bg-gradient-to-br from-brand-300 to-accent-400 flex items-center justify-center text-white text-xs font-bold flex-shrink-0">
+                          {name(partner)[0]?.toUpperCase() ?? '?'}
+                        </div>
+                        <span className="text-sm font-medium text-gray-700 truncate">{name(partner)}</span>
+                        <span className="text-xs text-gray-400 ml-auto truncate">@{partner.username}</span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* Or look up any username */}
+              <form onSubmit={handleForwardLookup}>
+                <p className="text-xs font-semibold text-gray-500 uppercase tracking-wide mb-2">Send to username</p>
+                <input
+                  type="text"
+                  value={forwardLookup}
+                  onChange={(e) => { setForwardLookup(e.target.value); setForwardError(null) }}
+                  placeholder="e.g. ama_bbs"
+                  className="w-full px-4 py-2.5 rounded-xl border border-brand-200 bg-brand-50/50 text-sm focus:outline-none focus:ring-2 focus:ring-brand-400 focus:border-transparent"
+                />
+                {forwardError && <p className="text-xs text-red-500 mt-1.5">{forwardError}</p>}
+              </form>
+            </div>
+
+            <div className="px-6 py-4 border-t border-brand-100">
+              <button
+                onClick={handleForwardSend}
+                disabled={!forwardTarget || forwarding}
+                className="w-full py-3 rounded-2xl bg-gradient-to-r from-brand-500 to-accent-500 text-white font-semibold text-sm shadow-md hover:shadow-lg transition disabled:opacity-50 flex items-center justify-center gap-2"
+              >
+                {forwarding ? <><Loader2 className="w-4 h-4 animate-spin" /> Forwarding…</> : (
+                  <><Forward className="w-4 h-4" /> Forward to {forwardTarget ? `@${forwardTarget.username}` : '…'}</>
+                )}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  )
+}
+
+// Per-message action dropdown rendered beside each bubble.
+function MessageActions({
+  open,
+  onToggle,
+  mine,
+  canEdit,
+  copied,
+  onCopy,
+  onEdit,
+  onForward,
+  onDelete,
+}: {
+  open: boolean
+  onToggle: () => void
+  mine: boolean
+  canEdit: boolean
+  copied: boolean
+  onCopy: () => void
+  onEdit: () => void
+  onForward: () => void
+  onDelete: () => void
+}) {
+  return (
+    <div className="relative flex-shrink-0">
+      <button
+        onClick={onToggle}
+        title="Message options"
+        className={cn(
+          'w-5 h-6 rounded-md flex items-center justify-center text-gray-300 hover:text-brand-500 transition-colors',
+          open && 'text-brand-500'
+        )}
+      >
+        <ChevronDown className="w-3.5 h-3.5" />
+      </button>
+
+      {open && (
+        <>
+          <div className="fixed inset-0 z-10" onClick={onToggle} />
+          <div className="absolute top-7 z-20 w-36 bg-white rounded-xl shadow-xl border border-brand-100 py-1 text-xs">
+            {copied ? (
+              <div className="px-3 py-2 text-green-600 font-semibold">Copied ✓</div>
+            ) : (
+              <button
+                onClick={onCopy}
+                className="w-full text-left px-3 py-2 text-gray-700 hover:bg-brand-50 flex items-center gap-2"
+              >
+                <Copy className="w-3.5 h-3.5" /> Copy
+              </button>
+            )}
+            <button
+              onClick={onForward}
+              className="w-full text-left px-3 py-2 text-gray-700 hover:bg-brand-50 flex items-center gap-2"
+            >
+              <Forward className="w-3.5 h-3.5" /> Forward
+            </button>
+            {mine && (
+              <>
+                <button
+                  onClick={canEdit ? onEdit : undefined}
+                  disabled={!canEdit}
+                  title={canEdit ? 'Edit this message' : 'Edits are only possible within 15 minutes of sending'}
+                  className={cn(
+                    'w-full text-left px-3 py-2 flex items-center gap-2',
+                    canEdit ? 'text-gray-700 hover:bg-brand-50' : 'text-gray-300 cursor-not-allowed'
+                  )}
+                >
+                  <Pencil className="w-3.5 h-3.5" /> Edit
+                </button>
+                <button
+                  onClick={onDelete}
+                  className="w-full text-left px-3 py-2 text-red-500 hover:bg-red-50 flex items-center gap-2"
+                >
+                  <Trash2 className="w-3.5 h-3.5" /> Delete
+                </button>
+              </>
+            )}
+          </div>
+        </>
+      )}
     </div>
   )
 }
