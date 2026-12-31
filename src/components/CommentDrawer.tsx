@@ -2,7 +2,7 @@ import { useEffect, useState, useRef } from 'react'
 import { X, Send } from 'lucide-react'
 import { formatDistanceToNow } from 'date-fns'
 import { supabase } from '@/lib/supabase'
-import { useAuth } from '@/contexts/AuthContext'
+import { useAuth } from '@/contexts/auth'
 import type { Comment, Post } from '@/lib/database.types'
 
 interface Props {
@@ -12,11 +12,12 @@ interface Props {
 }
 
 export default function CommentDrawer({ post, onClose, onCommentAdded }: Props) {
-  const { profile } = useAuth()
+  const { profile, sessionToken } = useAuth()
   const [comments, setComments] = useState<Comment[]>([])
   const [text, setText] = useState('')
   const [loading, setLoading] = useState(false)
   const [submitting, setSubmitting] = useState(false)
+  const [error, setError] = useState<string | null>(null)
   const bottomRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
@@ -39,21 +40,26 @@ export default function CommentDrawer({ post, onClose, onCommentAdded }: Props) 
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
-    if (!profile || !text.trim() || submitting) return
+    if (!profile || !sessionToken || !text.trim() || submitting) return
     setSubmitting(true)
+    setError(null)
 
-    const { data, error } = await supabase
-      .from('comments')
-      .insert({ post_id: post.id, author_id: profile.id, content: text.trim() })
-      .select('*, author:profiles(*)')
-      .single()
+    // Session-verified write; the RPC returns the comment with its author.
+    const { data, error: rpcError } = await supabase.rpc('add_comment', {
+      p_session: sessionToken,
+      p_post_id: post.id,
+      p_content: text.trim(),
+    })
 
-    if (!error && data) {
-      setComments((prev) => [...prev, data as Comment])
-      onCommentAdded()
-      setText('')
-    }
     setSubmitting(false)
+    if (rpcError || !data) {
+      setError(rpcError?.message ?? 'Could not post that comment.')
+      return
+    }
+
+    setComments((prev) => [...prev, data as Comment])
+    onCommentAdded()
+    setText('')
   }
 
   return (
@@ -103,7 +109,9 @@ export default function CommentDrawer({ post, onClose, onCommentAdded }: Props) 
 
         {/* Input */}
         {profile ? (
-          <form onSubmit={handleSubmit} className="px-6 py-4 border-t border-brand-100 flex gap-3 items-center">
+          <form onSubmit={handleSubmit} className="px-6 py-4 border-t border-brand-100 flex flex-col gap-1">
+            {error && <p className="text-xs text-red-500">{error}</p>}
+            <div className="flex gap-3 items-center">
             <input
               type="text"
               value={text}
@@ -118,6 +126,7 @@ export default function CommentDrawer({ post, onClose, onCommentAdded }: Props) 
             >
               <Send className="w-4 h-4" />
             </button>
+            </div>
           </form>
         ) : (
           <p className="text-center text-xs text-gray-400 px-6 py-4">Sign in to comment.</p>

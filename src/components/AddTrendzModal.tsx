@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { X, Loader2 } from 'lucide-react'
 import { supabase } from '@/lib/supabase'
-import { useAuth } from '@/contexts/AuthContext'
+import { useAuth } from '@/contexts/auth'
 
 interface Props {
   onClose: () => void
@@ -11,7 +11,7 @@ interface Props {
 const SOURCES = ['TikTok', 'Instagram', 'Facebook', 'Twitter/X', 'YouTube', 'Other']
 
 export default function AddTrendzModal({ onClose, onAdded }: Props) {
-  const { profile } = useAuth()
+  const { profile, sessionToken } = useAuth()
   const [title, setTitle] = useState('')
   const [description, setDescription] = useState('')
   const [embedUrl, setEmbedUrl] = useState('')
@@ -21,21 +21,22 @@ export default function AddTrendzModal({ onClose, onAdded }: Props) {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
-    if (!profile || !title.trim()) return
+    if (!profile || !sessionToken || !title.trim()) return
     setError(null)
     setSubmitting(true)
 
-    const { error: insertError } = await supabase.from('trendz_items').insert({
-      author_id: profile.id,
-      title: title.trim(),
-      description: description.trim() || null,
-      embed_url: embedUrl.trim() || null,
-      source: source,
+    // Session-verified write; server validates title/link and role.
+    const { error: rpcError } = await supabase.rpc('add_trend_item', {
+      p_session: sessionToken,
+      p_title: title.trim(),
+      p_description: description.trim() || null,
+      p_embed_url: embedUrl.trim() || null,
+      p_source: source,
     })
 
-    if (insertError) {
-      setError(insertError.message)
-      setSubmitting(false)
+    setSubmitting(false)
+    if (rpcError) {
+      setError(rpcError.message)
       return
     }
 

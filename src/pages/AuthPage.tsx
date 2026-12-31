@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { useAuth } from '@/contexts/AuthContext'
+import { useAuth } from '@/contexts/auth'
 import { cn } from '@/lib/utils'
 import { Eye, EyeOff, Sparkles } from 'lucide-react'
 

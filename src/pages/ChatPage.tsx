@@ -15,7 +15,7 @@ import {
   X,
 } from 'lucide-react'
 import { supabase } from '@/lib/supabase'
-import { useAuth } from '@/contexts/AuthContext'
+import { useAuth } from '@/contexts/auth'
 import { cn } from '@/lib/utils'
 import type { Message, Profile } from '@/lib/database.types'
 
@@ -32,14 +32,16 @@ const TYPING_BROADCAST_INTERVAL_MS = 1800
 const TYPING_INDICATOR_TTL_MS = 3000
 
 function requestNotificationPermission() {
+  // Only meaningful inside a user gesture; browsers such as Chrome
+  // silently ignore requests made during mount.
   if ('Notification' in window && Notification.permission === 'default') {
-    Notification.requestPermission()
+    void Notification.requestPermission()
   }
 }
 
 function sendNotification(senderName: string, content: string) {
   if ('Notification' in window && Notification.permission === 'granted') {
-    new Notification(`💌 ${senderName}`, { body: content, icon: '/favicon.ico' })
+    new Notification(`💌 ${senderName}`, { body: content, icon: '/favicon.svg' })
   }
 }
 
@@ -82,14 +84,24 @@ export default function ChatPage() {
   const nearBottomRef = useRef(true)
   const notifiedIds = useRef<Set<string>>(new Set())
   const activePartnerRef = useRef<Profile | null>(null)
-  activePartnerRef.current = activePartner
   const typingChannelRef = useRef<RealtimeChannel | null>(null)
   const typingSentAtRef = useRef(0)
   const typingTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null)
 
   const me = profile
 
-  useEffect(() => { requestNotificationPermission() }, [])
+  // Ref mirrors are written from effects only, never during render.
+  useEffect(() => {
+    activePartnerRef.current = activePartner
+  }, [activePartner])
+
+  // Ask for notification permission on the first real user gesture —
+  // requests fired during mount are ignored by most browsers.
+  useEffect(() => {
+    const askOnce = () => requestNotificationPermission()
+    window.addEventListener('pointerdown', askOnce, { once: true })
+    return () => window.removeEventListener('pointerdown', askOnce)
+  }, [])
 
   // Keep the edit-window clock moving so the Edit option expires visibly
   useEffect(() => {
@@ -97,26 +109,24 @@ export default function ChatPage() {
     return () => clearInterval(clock)
   }, [])
 
-  // Close any open message menu when switching partners
-  useEffect(() => {
+  // Close menus / drafts when switching partners — done in the
+  // selection handlers themselves rather than via a reset effect.
+  const selectPartner = (partner: Profile | null) => {
     setMenuForId(null)
     setEditingId(null)
     setText('')
-  }, [activePartner?.id])
+    setActivePartner(partner)
+  }
 
   // ----------------------------------------------------------------
   // Fetch conversation list
   // ----------------------------------------------------------------
   const fetchConversations = useCallback(async () => {
-    if (!me) return
-    const { data } = await supabase
-      .from('messages')
-      .select('*')
-      .or(`sender_id.eq.${me.id},recipient_id.eq.${me.id}`)
-      .order('created_at', { ascending: false })
-      .limit(400)
-
-    const messages = (data as Message[]) ?? []
+    if (!me || !sessionToken) return
+    // Session-verified read: the messages table has no SELECT policy,
+    // so threads and conversation history are only reachable via RPC.
+    const { data } = await supabase.rpc('list_my_messages', { p_session: sessionToken })
+    const messages = ((data as Message[]) ?? []).slice().reverse()
 
     const partnerIds = Array.from(new Set(
       messages.map((m) => m.sender_id === me.id ? m.recipient_id : m.sender_id)
@@ -125,7 +135,9 @@ export default function ChatPage() {
     if (partnerIds.length === 0) { setConversations([]); return }
 
     const { data: partnerRows } = await supabase
-      .from('profiles').select('*').in('id', partnerIds)
+      .from('profiles')
+      .select('id, username, display_name, avatar_url, role, created_at')
+      .in('id', partnerIds)
     const partners = (partnerRows as Profile[]) ?? []
 
     const lastByPartner = new Map<string, Message>()
@@ -161,56 +173,46 @@ export default function ChatPage() {
       )
 
     setConversations(list)
-  }, [me])
+  }, [me, sessionToken])
 
   // ----------------------------------------------------------------
   // Fetch + mark-as-read a thread
   // ----------------------------------------------------------------
   const fetchThread = useCallback(async (partner: Profile, showSpinner = false) => {
-    if (!me) return
+    if (!sessionToken) return
     if (showSpinner) setLoadingThread(true)
 
-    const [sent, received] = await Promise.all([
-      supabase.from('messages').select('*')
-        .eq('sender_id', me.id).eq('recipient_id', partner.id)
-        .order('created_at', { ascending: true }).limit(300),
-      supabase.from('messages').select('*')
-        .eq('sender_id', partner.id).eq('recipient_id', me.id)
-        .order('created_at', { ascending: true }).limit(300),
-    ])
-
-    const merged = [
-      ...((sent.data as Message[]) ?? []),
-      ...((received.data as Message[]) ?? []),
-    ].sort((a, b) => new Date(a.created_at).getTime() - new Date(b.created_at).getTime())
+    const { data } = await supabase.rpc('get_thread', {
+      p_session: sessionToken,
+      p_partner_id: partner.id,
+    })
+    const merged = (data as Message[]) ?? []
 
     setThread(merged)
     if (showSpinner) setLoadingThread(false)
 
     // Mark as read — server verifies we are the actual recipient
-    if (sessionToken) {
-      await supabase.rpc('mark_thread_read', {
-        p_session: sessionToken,
-        p_partner_id: partner.id,
-      })
-    }
+    await supabase.rpc('mark_thread_read', {
+      p_session: sessionToken,
+      p_partner_id: partner.id,
+    })
 
     // Refresh counts only after the update is committed
     await Promise.all([refreshUnread(), fetchConversations()])
-  }, [me, sessionToken, refreshUnread, fetchConversations])
+  }, [sessionToken, refreshUnread, fetchConversations])
 
-  // Initial load
+  // Initial load — deferred to a microtask so the effect body itself
+  // performs no synchronous state updates.
   useEffect(() => {
     if (!me) return
-    fetchConversations().finally(() => setLoadingConvos(false))
+    queueMicrotask(() => fetchConversations().finally(() => setLoadingConvos(false)))
   }, [me, fetchConversations])
 
   // Auto-fetch thread when active partner changes; each new thread starts pinned to the bottom
   useEffect(() => {
-    if (activePartner) {
-      nearBottomRef.current = true
-      fetchThread(activePartner, true)
-    }
+    if (!activePartner) return
+    nearBottomRef.current = true
+    queueMicrotask(() => fetchThread(activePartner, true))
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activePartner?.id])
 
@@ -286,10 +288,10 @@ export default function ChatPage() {
   useEffect(() => {
     const u = searchParams.get('u')
     if (!u || !me) return
-    supabase.from('profiles').select('*').eq('username', u.toLowerCase().trim()).single()
+    supabase.from('profiles').select('id, username, display_name, avatar_url, role, created_at').eq('username', u.toLowerCase().trim()).single()
       .then(({ data }) => {
         if (data) {
-          setActivePartner(data as Profile)
+          selectPartner(data as Profile)
           setSearchParams({}, { replace: true })
         }
       })
@@ -301,10 +303,10 @@ export default function ChatPage() {
     if (!lookup.trim()) return
     setLookupError(null)
     const clean = lookup.toLowerCase().trim()
-    const { data } = await supabase.from('profiles').select('*').eq('username', clean).single()
+    const { data } = await supabase.from('profiles').select('id, username, display_name, avatar_url, role, created_at').eq('username', clean).single()
     if (!data) { setLookupError(`No user found: "${clean}".`); return }
     setLookup('')
-    setActivePartner(data as Profile)
+    selectPartner(data as Profile)
   }
 
   // ----------------------------------------------------------------
@@ -405,7 +407,7 @@ export default function ChatPage() {
     if (!forwardLookup.trim()) return
     setForwardError(null)
     const clean = forwardLookup.toLowerCase().trim()
-    const { data } = await supabase.from('profiles').select('*').eq('username', clean).single()
+    const { data } = await supabase.from('profiles').select('id, username, display_name, avatar_url, role, created_at').eq('username', clean).single()
     if (!data) { setForwardError(`No user found: "${clean}".`); return }
     setForwardTarget(data as Profile)
     setForwardLookup('')
@@ -490,7 +492,7 @@ export default function ChatPage() {
               return (
                 <button
                   key={partner.id}
-                  onClick={() => setActivePartner(partner)}
+                  onClick={() => selectPartner(partner)}
                   className={cn(
                     'w-full flex items-center gap-3 px-4 py-3 text-left transition-colors',
                     isActive ? 'bg-brand-50' : 'hover:bg-brand-50/60'
@@ -539,7 +541,7 @@ export default function ChatPage() {
             {/* Thread header */}
             <div className="flex items-center gap-3 px-5 py-3.5 border-b border-brand-100 bg-white">
               <button
-                onClick={() => setActivePartner(null)}
+                onClick={() => selectPartner(null)}
                 className="md:hidden text-brand-500 mr-1"
                 title="Back"
               >

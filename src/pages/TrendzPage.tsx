@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { ExternalLink, Flame, TrendingUp, Plus, Loader2, RefreshCw } from 'lucide-react'
 import { supabase } from '@/lib/supabase'
-import { useAuth } from '@/contexts/AuthContext'
+import { useAuth } from '@/contexts/auth'
 import { cn } from '@/lib/utils'
 import type { PostSection, TrendingPost, TrendzItem } from '@/lib/database.types'
 import { formatDistanceToNow } from 'date-fns'
@@ -80,8 +80,11 @@ export default function TrendzPage() {
   }
 
   useEffect(() => {
-    fetchTrending(activeHours)
-    fetchItems()
+    // Deferred start: no synchronous state updates inside the effect body.
+    queueMicrotask(() => {
+      fetchTrending(activeHours)
+      fetchItems()
+    })
   }, [activeHours])
 
   // Keep the ranking fresh only while the student is actually looking at the
@@ -263,14 +266,8 @@ export default function TrendzPage() {
         </div>
       ) : (
         <div className="space-y-2.5">
-          {items.map((item) => (
-            <a
-              key={item.id}
-              href={item.embed_url ?? undefined}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="block bg-white rounded-2xl border border-brand-100 p-3.5 shadow-sm hover:shadow-md transition-shadow"
-            >
+          {items.map((item) => {
+            const cardBody = (
               <div className="flex items-start justify-between gap-3">
                 <div className="flex-1 min-w-0">
                   <div className="flex items-center gap-2 mb-1">
@@ -292,8 +289,29 @@ export default function TrendzPage() {
                   <ExternalLink className="w-4 h-4 text-brand-400 flex-shrink-0 mt-1" />
                 )}
               </div>
-            </a>
-          ))}
+            )
+
+            // Linkless items render as a plain card — an anchor without
+            // href used to look clickable while doing nothing.
+            return item.embed_url ? (
+              <a
+                key={item.id}
+                href={item.embed_url}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="block bg-white rounded-2xl border border-brand-100 p-3.5 shadow-sm hover:shadow-md transition-shadow"
+              >
+                {cardBody}
+              </a>
+            ) : (
+              <div
+                key={item.id}
+                className="block bg-white rounded-2xl border border-brand-100 p-3.5 shadow-sm"
+              >
+                {cardBody}
+              </div>
+            )
+          })}
         </div>
       )}
 

@@ -18,6 +18,7 @@ export interface Post {
   title: string | null
   content: string
   image_url: string | null
+  image_path: string | null
   is_pinned: boolean
   created_at: string
   updated_at: string

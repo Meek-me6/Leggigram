@@ -3,8 +3,8 @@ import { formatDistanceToNow } from 'date-fns'
 import { Heart, MessageCircle, SmilePlus, Pin, Trash2, Loader2 } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { supabase } from '@/lib/supabase'
-import { useAuth } from '@/contexts/AuthContext'
-import type { Post, ReactionType } from '@/lib/database.types'
+import { useAuth } from '@/contexts/auth'
+import type { Post, ReactionSummary, ReactionType } from '@/lib/database.types'
 import CommentDrawer from './CommentDrawer'
 
 const REACTIONS: ReactionType[] = ['❤️', '😂', '😮', '😢', '🔥', '👏']
@@ -16,81 +16,98 @@ interface PostCardProps {
 }
 
 export default function PostCard({ post, onUpdate, onRemove }: PostCardProps) {
-  const { profile } = useAuth()
+  const { profile, sessionToken, isAdmin } = useAuth()
   const [showReactions, setShowReactions] = useState(false)
   const [showComments, setShowComments] = useState(false)
   const [likeLoading, setLikeLoading] = useState(false)
   const [deleting, setDeleting] = useState(false)
+  const [pinning, setPinning] = useState(false)
+  const [actionError, setActionError] = useState<string | null>(null)
 
   const canDelete =
     !!profile && (profile.id === post.author_id || profile.role === 'admin')
 
   const handleDelete = async () => {
-    if (!profile || deleting) return
+    if (!sessionToken || deleting) return
     if (!window.confirm('Delete this post? This cannot be undone.')) return
     setDeleting(true)
+    setActionError(null)
 
-    const { error } = await supabase.rpc('delete_post', {
-      p_user_id: profile.id,
+    // Session-verified delete; the server also removes the stored image.
+    const { data, error } = await supabase.rpc('delete_post', {
+      p_session: sessionToken,
       p_post_id: post.id,
     })
 
-    if (error) {
-      setDeleting(false)
+    setDeleting(false)
+    if (error || !data) {
+      setActionError(error?.message ?? 'Could not delete that post.')
       return
     }
-
-    // Best-effort cleanup of the stored image
-    if (post.image_url) {
-      const marker = '/post-images/'
-      const idx = post.image_url.indexOf(marker)
-      if (idx !== -1) {
-        await supabase.storage.from('post-images').remove([decodeURIComponent(post.image_url.slice(idx + marker.length))])
-      }
-    }
-
     onRemove(post.id)
   }
 
-  const handleLike = async () => {
-    if (!profile || likeLoading) return
-    setLikeLoading(true)
+  const handlePin = async () => {
+    if (!sessionToken || pinning) return
+    setPinning(true)
+    setActionError(null)
 
-    if (post.user_liked) {
-      await supabase.from('likes').delete().match({ post_id: post.id, user_id: profile.id })
-      onUpdate({ ...post, user_liked: false, likes_count: (post.likes_count ?? 1) - 1 })
-    } else {
-      await supabase.from('likes').insert({ post_id: post.id, user_id: profile.id })
-      onUpdate({ ...post, user_liked: true, likes_count: (post.likes_count ?? 0) + 1 })
+    const { data, error } = await supabase.rpc('pin_post', {
+      p_session: sessionToken,
+      p_post_id: post.id,
+      p_pinned: !post.is_pinned,
+    })
+
+    setPinning(false)
+    if (error || !data) {
+      setActionError(error?.message ?? 'Could not pin that post.')
+      return
     }
+    onUpdate({ ...post, is_pinned: !post.is_pinned })
+  }
+
+  const handleLike = async () => {
+    if (!sessionToken || likeLoading) return
+    setLikeLoading(true)
+    setActionError(null)
+
+    const { data, error } = await supabase.rpc('toggle_like', {
+      p_session: sessionToken,
+      p_post_id: post.id,
+    })
+
     setLikeLoading(false)
+    if (error || !data) {
+      setActionError(error?.message ?? 'Could not update your like.')
+      return
+    }
+
+    // Server-returned truth, so the count never drifts on races/retries.
+    const result = data as { liked: boolean; likes_count: number }
+    onUpdate({ ...post, user_liked: result.liked, likes_count: result.likes_count })
   }
 
   const handleReact = async (emoji: ReactionType) => {
-    if (!profile) return
+    if (!sessionToken) return
     setShowReactions(false)
+    setActionError(null)
 
-    if (post.user_reaction === emoji) {
-      await supabase.from('reactions').delete().match({ post_id: post.id, user_id: profile.id })
-      onUpdate({
-        ...post,
-        user_reaction: null,
-        reactions: post.reactions?.map((r) =>
-          r.emoji === emoji ? { ...r, count: Math.max(0, r.count - 1) } : r
-        ).filter((r) => r.count > 0),
-      })
-    } else {
-      if (post.user_reaction) {
-        await supabase.from('reactions').delete().match({ post_id: post.id, user_id: profile.id })
-      }
-      await supabase.from('reactions').upsert({ post_id: post.id, user_id: profile.id, emoji })
-      const prevReactions = post.reactions ?? []
-      const existing = prevReactions.find((r) => r.emoji === emoji)
-      const updated = existing
-        ? prevReactions.map((r) => (r.emoji === emoji ? { ...r, count: r.count + 1 } : r))
-        : [...prevReactions, { emoji, count: 1 }]
-      onUpdate({ ...post, user_reaction: emoji, reactions: updated })
+    // Clicking the emoji you already reacted with clears the reaction.
+    const next = post.user_reaction === emoji ? null : emoji
+
+    const { data, error } = await supabase.rpc('set_reaction', {
+      p_session: sessionToken,
+      p_post_id: post.id,
+      p_emoji: next,
+    })
+
+    if (error || !data) {
+      setActionError(error?.message ?? 'Could not save that reaction.')
+      return
     }
+
+    const result = data as { emoji: ReactionType | null; reactions: ReactionSummary[] }
+    onUpdate({ ...post, user_reaction: result.emoji, reactions: result.reactions })
   }
 
   const displayName = post.author?.display_name ?? post.author?.username ?? 'Anonymous'
@@ -130,6 +147,21 @@ export default function PostCard({ post, onUpdate, onRemove }: PostCardProps) {
                   Pinned
                 </div>
               )}
+              {isAdmin && (
+                <button
+                  onClick={handlePin}
+                  disabled={pinning}
+                  title={post.is_pinned ? 'Unpin this post' : 'Pin this post'}
+                  className={cn(
+                    'flex items-center justify-center w-7 h-7 rounded-full transition disabled:opacity-50',
+                    post.is_pinned
+                      ? 'text-brand-500 hover:bg-brand-100'
+                      : 'text-gray-400 hover:text-brand-500 hover:bg-brand-50'
+                  )}
+                >
+                  {pinning ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Pin className="w-3.5 h-3.5" />}
+                </button>
+              )}
               {canDelete && (
                 <button
                   onClick={handleDelete}
@@ -150,6 +182,10 @@ export default function PostCard({ post, onUpdate, onRemove }: PostCardProps) {
 
           {/* Content */}
           <p className="text-gray-700 text-sm leading-relaxed whitespace-pre-wrap">{post.content}</p>
+
+          {actionError && (
+            <p className="text-xs text-red-500 mt-2">{actionError}</p>
+          )}
 
           {/* Reaction summary */}
           {post.reactions && post.reactions.length > 0 && (
@@ -177,7 +213,7 @@ export default function PostCard({ post, onUpdate, onRemove }: PostCardProps) {
             {/* Like */}
             <button
               onClick={handleLike}
-              disabled={!profile}
+              disabled={!sessionToken}
               className={cn(
                 'flex items-center gap-1.5 text-sm font-medium transition-all',
                 post.user_liked ? 'text-brand-500' : 'text-gray-400 hover:text-brand-400'
@@ -200,7 +236,7 @@ export default function PostCard({ post, onUpdate, onRemove }: PostCardProps) {
             <div className="relative ml-auto">
               <button
                 onClick={() => setShowReactions(!showReactions)}
-                disabled={!profile}
+                disabled={!sessionToken}
                 className="flex items-center gap-1.5 text-sm font-medium text-gray-400 hover:text-accent-500 transition-all"
               >
                 {post.user_reaction ?? <SmilePlus className="w-4 h-4" />}

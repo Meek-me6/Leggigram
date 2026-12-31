@@ -1,7 +1,7 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { X, ImagePlus, Loader2 } from 'lucide-react'
 import { supabase } from '@/lib/supabase'
-import { useAuth } from '@/contexts/AuthContext'
+import { useAuth } from '@/contexts/auth'
 import { cn, compressImage, IMAGE_MAX_MB } from '@/lib/utils'
 import type { PostSection } from '@/lib/database.types'
 
@@ -10,15 +10,23 @@ interface Props {
   defaultSection?: PostSection
 }
 
-const SECTIONS: { value: PostSection; label: string; emoji: string }[] = [
-  { value: 'campus_gist', label: 'Campus Gist', emoji: '💬' },
-  { value: 'scoop', label: 'Scoop', emoji: '✍️' },
-  { value: 'news', label: 'News', emoji: '📰' },
-]
+const SECTION_META: Record<PostSection, { label: string; emoji: string }> = {
+  campus_gist: { label: 'Campus Gist', emoji: '💬' },
+  scoop: { label: 'Scoop', emoji: '✍️' },
+  news: { label: 'News', emoji: '📰' },
+}
 
 export default function CreatePostModal({ onClose, defaultSection = 'campus_gist' }: Props) {
-  const { profile } = useAuth()
-  const [section, setSection] = useState<PostSection>(defaultSection)
+  const { profile, sessionToken, isAdmin } = useAuth()
+  // Scoop is the administration's verse column — admins only. The
+  // create_post() RPC enforces the same rule server-side.
+  const sections: PostSection[] = isAdmin
+    ? ['campus_gist', 'scoop', 'news']
+    : ['campus_gist', 'news']
+
+  const [section, setSection] = useState<PostSection>(
+    sections.includes(defaultSection) ? defaultSection : sections[0]
+  )
   const [title, setTitle] = useState('')
   const [content, setContent] = useState('')
   const [imageFile, setImageFile] = useState<File | null>(null)
@@ -27,6 +35,20 @@ export default function CreatePostModal({ onClose, defaultSection = 'campus_gist
   const [compressing, setCompressing] = useState(false)
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState<string | null>(null)
+
+  // Never leak blob URLs when the modal closes or swaps previews.
+  useEffect(() => {
+    return () => {
+      if (imagePreview) URL.revokeObjectURL(imagePreview)
+    }
+  }, [imagePreview])
+
+  const clearImage = () => {
+    if (imagePreview) URL.revokeObjectURL(imagePreview)
+    setImageFile(null)
+    setImagePreview(null)
+    setImageInfo(null)
+  }
 
   const handleImage = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0]
@@ -47,6 +69,7 @@ export default function CreatePostModal({ onClose, defaultSection = 'campus_gist
       const compressed = await compressImage(file)
       const originalMb = (file.size / 1024 / 1024).toFixed(1)
       const compressedMb = (compressed.size / 1024 / 1024).toFixed(1)
+      clearImage()
       setImageFile(compressed)
       setImagePreview(URL.createObjectURL(compressed))
       setImageInfo(
@@ -63,14 +86,16 @@ export default function CreatePostModal({ onClose, defaultSection = 'campus_gist
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
-    if (!profile || !content.trim()) return
+    if (!profile || !sessionToken || !content.trim()) return
     setError(null)
     setSubmitting(true)
 
     let image_url: string | null = null
+    let image_path: string | null = null
 
     if (imageFile) {
-      const ext = imageFile.name.split('.').pop()
+      // path stays under posts/<user>/… so the storage upload policy matches
+      const ext = imageFile.name.split('.').pop() ?? 'jpg'
       const path = `posts/${profile.id}/${Date.now()}.${ext}`
       const { error: uploadError } = await supabase.storage
         .from('post-images')
@@ -84,25 +109,25 @@ export default function CreatePostModal({ onClose, defaultSection = 'campus_gist
 
       const { data: urlData } = supabase.storage.from('post-images').getPublicUrl(path)
       image_url = urlData.publicUrl
+      image_path = path
     }
 
-    const { error: insertError } = await supabase.from('posts').insert({
-      author_id: profile.id,
-      section,
-      title: title.trim() || null,
-      content: content.trim(),
-      image_url,
-      is_pinned: false,
+    const { error: rpcError } = await supabase.rpc('create_post', {
+      p_session: sessionToken,
+      p_section: section,
+      p_title: title.trim() || null,
+      p_content: content.trim(),
+      p_image_url: image_url,
+      p_image_path: image_path,
     })
 
-    if (insertError) {
-      setError(insertError.message)
-      setSubmitting(false)
+    setSubmitting(false)
+    if (rpcError) {
+      setError(rpcError.message)
       return
     }
 
     onClose()
-    // Trigger a page reload to show new post
     window.dispatchEvent(new CustomEvent('leggigram:post-created', { detail: { section } }))
   }
 
@@ -126,19 +151,19 @@ export default function CreatePostModal({ onClose, defaultSection = 'campus_gist
                 Section
               </label>
               <div className="flex gap-2 flex-wrap">
-                {SECTIONS.map((s) => (
+                {sections.map((s) => (
                   <button
-                    key={s.value}
+                    key={s}
                     type="button"
-                    onClick={() => setSection(s.value)}
+                    onClick={() => setSection(s)}
                     className={cn(
                       'flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold border transition-all',
-                      section === s.value
+                      section === s
                         ? 'bg-brand-500 text-white border-brand-500 shadow-sm'
                         : 'bg-brand-50 text-gray-600 border-brand-200 hover:border-brand-400'
                     )}
                   >
-                    <span>{s.emoji}</span> {s.label}
+                    <span>{SECTION_META[s].emoji}</span> {SECTION_META[s].label}
                   </button>
                 ))}
               </div>
@@ -152,6 +177,7 @@ export default function CreatePostModal({ onClose, defaultSection = 'campus_gist
               <input
                 type="text"
                 value={title}
+                maxLength={120}
                 onChange={(e) => setTitle(e.target.value)}
                 placeholder="Give it a headline…"
                 className="w-full px-4 py-3 rounded-xl border border-brand-200 bg-brand-50/50 text-sm focus:outline-none focus:ring-2 focus:ring-brand-400 focus:border-transparent"
@@ -165,6 +191,7 @@ export default function CreatePostModal({ onClose, defaultSection = 'campus_gist
               </label>
               <textarea
                 value={content}
+                maxLength={5000}
                 onChange={(e) => setContent(e.target.value)}
                 placeholder={
                   section === 'scoop'
@@ -187,7 +214,7 @@ export default function CreatePostModal({ onClose, defaultSection = 'campus_gist
                   <img src={imagePreview} alt="preview" className="w-full h-40 object-cover" />
                   <button
                     type="button"
-                    onClick={() => { setImageFile(null); setImagePreview(null); setImageInfo(null) }}
+                    onClick={clearImage}
                     className="absolute top-2 right-2 w-7 h-7 bg-white/90 rounded-full flex items-center justify-center text-gray-500 hover:text-brand-500 shadow"
                   >
                     <X className="w-3.5 h-3.5" />

@@ -1,5 +1,0 @@
---delete posts
---chatting using usernames
-
---password reset
---

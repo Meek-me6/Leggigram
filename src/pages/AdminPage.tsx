@@ -1,6 +1,6 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { supabase } from '@/lib/supabase'
-import { useAuth } from '@/contexts/AuthContext'
+import { useAuth } from '@/contexts/auth'
 import { useNavigate } from 'react-router-dom'
 import type { Profile, UserRole } from '@/lib/database.types'
 import { Loader2, Shield, Users, ChevronDown } from 'lucide-react'
@@ -15,43 +15,56 @@ const ROLE_BADGES: Record<UserRole, string> = {
 }
 
 export default function AdminPage() {
-  const { isAdmin, profile: me } = useAuth()
+  const { isAdmin, profile: me, sessionToken } = useAuth()
   const navigate = useNavigate()
   const [users, setUsers] = useState<Profile[]>([])
   const [loading, setLoading] = useState(true)
   const [updating, setUpdating] = useState<string | null>(null)
+  const [error, setError] = useState<string | null>(null)
   const [search, setSearch] = useState('')
 
-  useEffect(() => {
-    if (!isAdmin) {
-      navigate('/')
-      return
-    }
-    fetchUsers()
-  }, [isAdmin, navigate])
-
-  const fetchUsers = async () => {
+  // Declared above the effect that calls it, so hooks analysis is happy.
+  const fetchUsers = useCallback(async () => {
     setLoading(true)
-    const { data } = await supabase
+    const { data, error: fetchError } = await supabase
       .from('profiles')
-      .select('*')
+      .select('id, username, display_name, avatar_url, role, created_at')
       .order('created_at', { ascending: false })
+    if (fetchError) setError(fetchError.message)
     setUsers((data as Profile[]) ?? [])
     setLoading(false)
-  }
+  }, [])
+
+  useEffect(() => {
+    // Deferred start: no synchronous state updates inside the effect body.
+    queueMicrotask(() => {
+      if (!isAdmin) {
+        navigate('/')
+        return
+      }
+      fetchUsers()
+    })
+  }, [isAdmin, navigate, fetchUsers])
 
   const updateRole = async (userId: string, role: UserRole) => {
-    if (!me) return
+    if (!sessionToken || updating) return
     setUpdating(userId)
-    const { data, error } = await supabase.rpc('set_user_role', {
-      p_admin_id: me.id,
+    setError(null)
+
+    // Session-verified: the RPC resolves the acting admin from the
+    // token, so the role cannot be changed by an anon caller.
+    const { data, error: rpcError } = await supabase.rpc('set_user_role', {
+      p_session: sessionToken,
       p_user_id: userId,
       p_role: role,
     })
-    if (!error && data) {
-      setUsers((prev) => prev.map((u) => (u.id === userId ? { ...u, role } : u)))
-    }
+
     setUpdating(null)
+    if (rpcError || !data) {
+      setError(rpcError?.message ?? 'Could not update that role.')
+      return
+    }
+    setUsers((prev) => prev.map((u) => (u.id === userId ? { ...u, role } : u)))
   }
 
   const filtered = users.filter(
@@ -107,6 +120,10 @@ export default function AdminPage() {
           className="w-full px-4 py-3 rounded-2xl border border-brand-200 bg-white text-sm focus:outline-none focus:ring-2 focus:ring-brand-400 focus:border-transparent shadow-sm"
         />
       </div>
+
+      {error && (
+        <p className="text-sm text-red-500 bg-red-50 border border-red-200 rounded-xl px-4 py-2.5 mb-4">{error}</p>
+      )}
 
       {/* Users table */}
       {loading ? (

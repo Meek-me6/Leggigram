@@ -122,8 +122,11 @@ export default function NewsPage() {
   }
 
   useEffect(() => {
-    if (activeTab === 'ghana') fetchGhanaNews(activeFeed)
-    if (activeTab === 'world') fetchWorldNews()
+    // Deferred start: no synchronous state updates inside the effect body.
+    queueMicrotask(() => {
+      if (activeTab === 'ghana') fetchGhanaNews(activeFeed)
+      if (activeTab === 'world') fetchWorldNews()
+    })
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeTab])
 

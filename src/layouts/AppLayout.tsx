@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { NavLink, Outlet, useNavigate, useLocation } from 'react-router-dom'
-import { useAuth } from '@/contexts/AuthContext'
+import { useAuth } from '@/contexts/auth'
 import { cn } from '@/lib/utils'
 import {
   MessageCircle,
@@ -15,6 +15,7 @@ import {
   PlusCircle,
   MessagesSquare,
 } from 'lucide-react'
+import type { Profile } from '@/lib/database.types'
 import CreatePostModal from '@/components/CreatePostModal'
 
 const navItems = [
@@ -25,20 +26,30 @@ const navItems = [
   { to: '/chat', label: 'Chats', icon: MessagesSquare, emoji: '💌', description: 'Message by username' },
 ]
 
-export default function AppLayout() {
-  const { profile, signOut, isPoster, isAdmin, unreadTotal } = useAuth()
-  const navigate = useNavigate()
-  const location = useLocation()
-  const isChat = location.pathname.startsWith('/chat')
-  const [sidebarOpen, setSidebarOpen] = useState(false)
-  const [createPostOpen, setCreatePostOpen] = useState(false)
+interface SidebarContentProps {
+  profile: Profile | null
+  isPoster: boolean
+  isAdmin: boolean
+  unreadTotal: number
+  onSignOut: () => void
+  onCreatePost: () => void
+  /** Closes the mobile drawer after any navigation action. */
+  onNavigate: () => void
+}
 
-  const handleSignOut = async () => {
-    await signOut()
-    navigate('/auth')
-  }
-
-  const SidebarContent = () => (
+// Declared at module level: components created inside render are
+// remounted on every pass, which resets their state and defeats
+// React Compiler memoization.
+function SidebarContent({
+  profile,
+  isPoster,
+  isAdmin,
+  unreadTotal,
+  onSignOut,
+  onCreatePost,
+  onNavigate,
+}: SidebarContentProps) {
+  return (
     <div className="flex flex-col h-full">
       {/* Logo */}
       <div className="px-6 pt-8 pb-6">
@@ -61,7 +72,7 @@ export default function AppLayout() {
           <NavLink
             key={to}
             to={to}
-            onClick={() => setSidebarOpen(false)}
+            onClick={onNavigate}
             className={({ isActive }) =>
               cn(
                 'flex items-center gap-3 px-4 py-3 rounded-2xl transition-all duration-200 group',
@@ -93,7 +104,7 @@ export default function AppLayout() {
       {isPoster && (
         <div className="px-4 py-3">
           <button
-            onClick={() => { setCreatePostOpen(true); setSidebarOpen(false) }}
+            onClick={onCreatePost}
             className="w-full flex items-center justify-center gap-2 py-3 rounded-2xl bg-gradient-to-r from-brand-500 to-accent-500 text-white font-semibold text-sm shadow-md hover:shadow-lg transition-all"
           >
             <PlusCircle className="w-4 h-4" />
@@ -107,7 +118,7 @@ export default function AppLayout() {
         <div className="px-4 pb-2">
           <NavLink
             to="/admin"
-            onClick={() => setSidebarOpen(false)}
+            onClick={onNavigate}
             className={({ isActive }) =>
               cn(
                 'flex items-center gap-3 px-4 py-3 rounded-2xl text-sm font-medium transition-all',
@@ -134,7 +145,7 @@ export default function AppLayout() {
             <p className="text-xs text-brand-400 capitalize">{profile?.role}</p>
           </div>
           <button
-            onClick={handleSignOut}
+            onClick={onSignOut}
             className="text-gray-400 hover:text-brand-500 transition-colors"
             title="Sign out"
           >
@@ -144,12 +155,41 @@ export default function AppLayout() {
       </div>
     </div>
   )
+}
+
+export default function AppLayout() {
+  const { profile, signOut, isPoster, isAdmin, unreadTotal } = useAuth()
+  const navigate = useNavigate()
+  const location = useLocation()
+  const isChat = location.pathname.startsWith('/chat')
+  const [sidebarOpen, setSidebarOpen] = useState(false)
+  const [createPostOpen, setCreatePostOpen] = useState(false)
+
+  const handleSignOut = async () => {
+    await signOut()
+    navigate('/auth')
+  }
+
+  const openCreatePost = () => {
+    setCreatePostOpen(true)
+    setSidebarOpen(false)
+  }
+
+  const sidebarProps = {
+    profile,
+    isPoster,
+    isAdmin,
+    unreadTotal,
+    onSignOut: handleSignOut,
+    onCreatePost: openCreatePost,
+    onNavigate: () => setSidebarOpen(false),
+  }
 
   return (
     <div className="flex h-screen overflow-hidden bg-brand-50">
       {/* Desktop sidebar */}
       <aside className="hidden lg:flex flex-col w-72 bg-white/90 backdrop-blur-sm border-r border-brand-100 shadow-sm">
-        <SidebarContent />
+        <SidebarContent {...sidebarProps} />
       </aside>
 
       {/* Mobile sidebar overlay */}
@@ -163,7 +203,7 @@ export default function AppLayout() {
             >
               <X className="w-5 h-5" />
             </button>
-            <SidebarContent />
+            <SidebarContent {...sidebarProps} />
           </aside>
         </div>
       )}
@@ -180,7 +220,7 @@ export default function AppLayout() {
             <span className="font-bold text-brand-600">Leggigram</span>
           </div>
           {isPoster && (
-            <button onClick={() => setCreatePostOpen(true)} className="text-brand-500">
+            <button onClick={openCreatePost} className="text-brand-500">
               <PlusCircle className="w-5 h-5" />
             </button>
           )}

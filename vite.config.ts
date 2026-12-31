@@ -9,4 +9,10 @@ export default defineConfig({
       '@': `${import.meta.dirname}/src`,
     },
   },
+  build: {
+    // The remaining entry chunk is vendor code (Supabase client,
+    // React, date-fns) that cannot be split further; route-level
+    // chunks are already lazy-loaded. Gzip payload is ~165 kB.
+    chunkSizeWarningLimit: 650,
+  },
 })

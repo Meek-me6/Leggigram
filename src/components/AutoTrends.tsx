@@ -124,15 +124,21 @@ export default function AutoTrends() {
       return
     }
 
-    // Expired cache: paint what we already have, then revalidate in the
-    // background. Never touch GNews while the tab is hidden.
+    // Background revalidation waits until the tab is visible again;
+    // a forced refresh (user gesture) always proceeds.
+    if (!force && document.visibilityState !== 'visible') {
+      if (stale) setItems(stale.items)
+      setLoading(false)
+      return
+    }
+
+    // Expired cache: paint what we already have, then revalidate.
     if (stale && !force) {
       setItems(stale.items)
       setLoading(false)
     } else {
       setLoading(true)
     }
-    if (document.visibilityState !== 'visible') return
 
     setError(null)
     try {
@@ -150,7 +156,8 @@ export default function AutoTrends() {
   }
 
   useEffect(() => {
-    load()
+    // Deferred start: no synchronous state updates inside the effect body.
+    queueMicrotask(load)
   }, [])
 
   if (!GNEWS_API_KEY) {
