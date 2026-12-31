@@ -275,6 +275,9 @@ export default function ChatPage() {
   const handleThreadScroll = () => {
     const el = scrollRef.current
     if (!el) return
+    // The action menu is fixed-positioned, so it would stay glued to
+    // the viewport while its message scrolls away — close it instead.
+    setMenuForId(null)
     nearBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 130
   }
 
@@ -793,10 +796,45 @@ function MessageActions({
   onForward: () => void
   onDelete: () => void
 }) {
+  const btnRef = useRef<HTMLButtonElement>(null)
+  const [pos, setPos] = useState<{ top: number; left: number } | null>(null)
+
+  // The menu is rendered position:fixed so the thread's scroll
+  // container can never clip it; coordinates come from the trigger's
+  // live bounding rect (measured on click) and are clamped inside the
+  // viewport, flipping above the trigger when space below runs out.
+  const handleToggle = () => {
+    if (open) {
+      setPos(null)
+      onToggle()
+      return
+    }
+
+    const rect = btnRef.current?.getBoundingClientRect()
+    if (rect) {
+      const MENU_W = 144 // w-36
+      const MENU_H = mine ? 190 : 100 // worst-case height incl. edit/delete rows
+
+      const left = Math.max(
+        8,
+        Math.min(rect.left, window.innerWidth - MENU_W - 8)
+      )
+
+      let top = rect.bottom + 4
+      if (top + MENU_H > window.innerHeight - 8) {
+        top = Math.max(8, rect.top - MENU_H - 4)
+      }
+
+      setPos({ top, left })
+    }
+    onToggle()
+  }
+
   return (
     <div className="relative flex-shrink-0">
       <button
-        onClick={onToggle}
+        ref={btnRef}
+        onClick={handleToggle}
         title="Message options"
         className={cn(
           'w-5 h-6 rounded-md flex items-center justify-center text-gray-300 hover:text-brand-500 transition-colors',
@@ -806,10 +844,13 @@ function MessageActions({
         <ChevronDown className="w-3.5 h-3.5" />
       </button>
 
-      {open && (
+      {open && pos && (
         <>
           <div className="fixed inset-0 z-10" onClick={onToggle} />
-          <div className="absolute top-7 z-20 w-36 bg-white rounded-xl shadow-xl border border-brand-100 py-1 text-xs">
+          <div
+            style={{ top: pos.top, left: pos.left }}
+            className="fixed z-50 w-36 bg-white rounded-xl shadow-xl border border-brand-100 py-1 text-xs"
+          >
             {copied ? (
               <div className="px-3 py-2 text-green-600 font-semibold">Copied ✓</div>
             ) : (
